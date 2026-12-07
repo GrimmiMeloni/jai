@@ -3,6 +3,8 @@ package metrics
 import (
 	"testing"
 	"time"
+
+	"github.com/sthadka/jai/v7/pkg/config"
 )
 
 func seriesCount(s []PeriodPoint, date string) int {
@@ -145,5 +147,34 @@ func TestStageDwell_PerStageDistributionIncludesAllStages(t *testing.T) {
 	}
 	if r.DistributionByStage[0].Stage != StageTodo {
 		t.Fatalf("stages not in StageOrder: %#v", r.DistributionByStage)
+	}
+}
+
+// TestConsistency_StageDwellMatchesLive mirrors live TestLiveConsistentWithGo:
+// active 2d closed, waiting 5d open, as_of day 6.
+func TestConsistency_StageDwellMatchesLive(t *testing.T) {
+	pol := CompilePolicy(&config.MetricsConfig{
+		StatusStages: map[string][]string{"todo": {"Backlog"}, "active": {"In Progress"}, "waiting": {"Blocked"}, "done": {"Closed"}},
+		WIPStages:    []string{"active", "waiting"}, DoneResolutions: []string{"Done"},
+	})
+	store, svc := buildService(t, pol)
+	upIssue(t, store.db, "A", "PW", "Story", "Closed", "Done", day(1), day(3), "Done", true)
+	cl(t, store.db, "A-s1", "A", "Backlog", "In Progress", day(1))
+	cl(t, store.db, "A-s2", "A", "In Progress", "Closed", day(3))
+	upIssue(t, store.db, "B", "PW", "Story", "Blocked", "In Progress", day(1), "", "", true)
+	cl(t, store.db, "B-s1", "B", "Backlog", "Blocked", day(1))
+	if _, err := NewBuilder(store, pol).BuildAll(timeOf(6), nil); err != nil {
+		t.Fatal(err)
+	}
+	r, err := svc.Compute(Query{Metric: MetricStageDwell, AsOf: timeOf(6)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]StageDistribution{}
+	for _, d := range r.DistributionByStage {
+		got[d.Stage] = d
+	}
+	if got[StageActive].Count != 1 || got[StageActive].Total != 2 || got[StageWaiting].Count != 1 || got[StageWaiting].Total != 5 {
+		t.Fatalf("dwell = %#v", got)
 	}
 }

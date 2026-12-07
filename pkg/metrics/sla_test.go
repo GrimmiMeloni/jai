@@ -293,3 +293,24 @@ func TestSecuritySLA_NoSecurityClassFailsClosed(t *testing.T) {
 		t.Fatalf("err=%v", err)
 	}
 }
+
+// TestConsistency_SecuritySLAMatchesLive mirrors live TestLiveConsistentWithGo:
+// one compliant, one open overdue, one missing due date at as_of 2024-01-06.
+func TestConsistency_SecuritySLAMatchesLive(t *testing.T) {
+	database, svc := slaService(t, &config.MetricsConfig{
+		TypeClasses: map[string][]string{"security": {"Vulnerability"}},
+	})
+	c := "2024-01-01T00:00:00Z"
+	upSecDue(t, database, "V-1", "Vulnerability", c, "2024-01-10", "2024-01-05T00:00:00Z")
+	upSecDue(t, database, "V-2", "Vulnerability", c, "2024-01-02", "")
+	upSecDue(t, database, "V-3", "Vulnerability", c, "", "")
+	r, err := svc.Compute(Query{Metric: MetricSecuritySLA, AsOf: time.Date(2024, 1, 6, 0, 0, 0, 0, time.UTC)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for k, v := range map[string]int{"sla:compliant": 1, "sla:open_overdue": 1, "sla:missing_due_date": 1} {
+		if r.Counts[k] != v {
+			t.Fatalf("%s=%d want %d (%v)", k, r.Counts[k], v, r.Counts)
+		}
+	}
+}

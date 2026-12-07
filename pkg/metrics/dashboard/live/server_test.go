@@ -578,3 +578,63 @@ func TestLiveAssetsExposeNewChartTypes(t *testing.T) {
 		}
 	}
 }
+
+// TestLiveConsistentWithGo seeds the scenario mirrored by the Go-service tests
+// TestConsistency_* in pkg/metrics (wip_test.go, sla_test.go) and asserts the
+// live /q results carry the same numbers: stage dwell, time on owner, security SLA.
+func TestLiveConsistentWithGo(t *testing.T) {
+	path := buildFixtureDBWithOptions(t, `
+ALTER TABLE jai.issues ADD COLUMN project VARCHAR;
+ALTER TABLE jai.issues ADD COLUMN type VARCHAR;
+ALTER TABLE jai.issues ADD COLUMN resolved VARCHAR;
+ALTER TABLE jai.issues ADD COLUMN due_date VARCHAR;
+UPDATE jai.issues SET project='ROX', type='Vuln', created='2024-01-01 00:00:00';
+UPDATE jai.issues SET type='Bug' WHERE key='ROX-4';
+UPDATE jai.issues SET resolved='2024-01-05 00:00:00', due_date='2024-01-10 00:00:00' WHERE key='ROX-1';
+UPDATE jai.issues SET due_date='2024-01-02 00:00:00' WHERE key='ROX-2';
+INSERT INTO jai.fact_field_interval VALUES
+  (7,'ROX-1','ROX','status',0,'','Prog','active','', TIMESTAMP '2024-01-01', TIMESTAMP '2024-01-03', 0),
+  (7,'ROX-2','ROX','status',0,'','Blocked','waiting','', TIMESTAMP '2024-01-01', NULL, 1),
+  (7,'ROX-1','ROX','assignee',0,'ada@example.com','Ada','','', TIMESTAMP '2024-01-03', NULL, 1);
+`)
+	eng, err := NewEngine(EngineConfig{DBPath: path, SecurityTypes: []string{"Vuln"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	projects, err := FetchProjects(eng)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(NewServer(eng, projects, int64(7)).Handler())
+	t.Cleanup(func() { ts.Close(); eng.Close() })
+
+	rowsBy := func(measure string) map[string]map[string]any {
+		t.Helper()
+		status, body := getJSON(t, ts.URL+"/q?measure="+measure+"&as_of=2024-01-06")
+		if status != 200 {
+			t.Fatalf("%s: %d %+v", measure, status, body)
+		}
+		out := map[string]map[string]any{}
+		rows, _ := body["rows"].([]any)
+		for _, r := range rows {
+			m, _ := r.(map[string]any)
+			out[m["slice"].(string)] = m
+		}
+		return out
+	}
+	dw := rowsBy("stage_dwell")
+	if dw["active"]["n"].(float64) != 1 || dw["active"]["p50"].(float64) != 2 ||
+		dw["waiting"]["n"].(float64) != 1 || dw["waiting"]["p50"].(float64) != 5 {
+		t.Fatalf("stage_dwell: %v", dw)
+	}
+	ow := rowsBy("workload_time_on_owner")
+	if ow["Ada"]["total"].(float64) != 3 {
+		t.Fatalf("time on owner: %v", ow)
+	}
+	sec := rowsBy("security_sla")
+	for k, v := range map[string]float64{"sla:compliant": 1, "sla:open_overdue": 1, "sla:missing_due_date": 1} {
+		if sec[k]["n"].(float64) != v {
+			t.Fatalf("security %s: %v", k, sec)
+		}
+	}
+}
