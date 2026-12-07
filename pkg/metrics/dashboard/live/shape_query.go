@@ -118,6 +118,12 @@ func spineSQL(measure, proj string, win shapeWindow, asOf string) string {
 		lo = "DATE '" + win.from + "'"
 	}
 	hi := "CAST((SELECT t FROM as_of_ts) AS DATE)"
+	if win.asOf != "" {
+		// Spine ends on the as_of day; open intervals age to the END of that day so
+		// still-open issues are counted on the final point.
+		hi = "DATE '" + win.asOf + "'"
+		asOf = "TIMESTAMP '" + win.asOf + " 00:00:00' + INTERVAL 1 DAY"
+	}
 	if win.to != "" {
 		hi = "DATE '" + win.to + "'"
 	}
@@ -167,7 +173,10 @@ func securitySQL(proj string, win shapeWindow, asOf string) string {
 	b.WriteString("WITH as_of_ts AS (SELECT " + asOf + " AS t),\n")
 	b.WriteString("base AS (SELECT CAST(TRY_CAST(i.created AS TIMESTAMP) AS DATE) AS c,\n")
 	b.WriteString("  CAST(TRY_CAST(NULLIF(i.resolved, '') AS TIMESTAMP) AS DATE) AS r,\n")
-	b.WriteString("  CAST(TRY_CAST(NULLIF(i.due_date, '') AS TIMESTAMP) AS DATE) AS due\n")
+	b.WriteString("  CAST(TRY_CAST(NULLIF(i.due_date, '') AS TIMESTAMP) AS DATE) AS due,\n")
+	// Non-empty but unparseable timestamps are flagged, never coerced to open/missing.
+	b.WriteString("  (NULLIF(i.resolved, '') IS NOT NULL AND TRY_CAST(i.resolved AS TIMESTAMP) IS NULL) OR\n")
+	b.WriteString("  (NULLIF(i.due_date, '') IS NOT NULL AND TRY_CAST(i.due_date AS TIMESTAMP) IS NULL) AS bad_ts\n")
 	b.WriteString("FROM jai.issues i\nWHERE list_contains(getvariable('security_types'), i.type)\n")
 	if proj != "" {
 		b.WriteString("  AND i.project = '" + proj + "'\n")
@@ -180,12 +189,13 @@ func securitySQL(proj string, win shapeWindow, asOf string) string {
 	}
 	b.WriteString("),\n")
 	b.WriteString("bk AS (SELECT CASE\n")
+	b.WriteString("  WHEN bad_ts THEN 'sla:invalid_timestamp'\n")
 	b.WriteString("  WHEN due IS NULL THEN 'sla:missing_due_date'\n")
 	b.WriteString("  WHEN r IS NOT NULL AND r <= due THEN 'sla:compliant'\n")
 	b.WriteString("  WHEN r IS NOT NULL THEN 'sla:breached'\n")
 	b.WriteString("  WHEN CAST((SELECT t FROM as_of_ts) AS DATE) > due THEN 'sla:open_overdue'\n")
 	b.WriteString("  ELSE 'sla:open_within' END AS slice FROM base),\n")
-	b.WriteString("tm AS (SELECT greatest(date_diff('day', c, r), 0) * 1.0 AS days FROM base WHERE r IS NOT NULL AND c IS NOT NULL)\n")
+	b.WriteString("tm AS (SELECT greatest(date_diff('day', c, r), 0) * 1.0 AS days FROM base WHERE r IS NOT NULL AND c IS NOT NULL AND NOT bad_ts)\n")
 	b.WriteString("SELECT * FROM (\n")
 	b.WriteString("SELECT slice, '' AS segment, count(*) AS n, NULL AS p50, NULL AS p85, NULL AS p95, NULL AS avg, NULL AS total FROM bk GROUP BY slice\n")
 	b.WriteString("UNION ALL\n")

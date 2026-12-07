@@ -72,6 +72,7 @@ UPDATE jai.issues SET project='ROX', type='Vuln', created='2024-01-01 00:00:00';
 UPDATE jai.issues SET resolved='2024-01-10 12:00:00', due_date='2024-01-10 00:00:00' WHERE key='ROX-1';
 UPDATE jai.issues SET resolved='2024-02-20 00:00:00', due_date='2024-02-10 00:00:00' WHERE key='ROX-2';
 UPDATE jai.issues SET due_date='2024-03-01 00:00:00' WHERE key='ROX-3';
+UPDATE jai.issues SET resolved='garbage', due_date='2024-01-01 00:00:00' WHERE key='ROX-4';
 INSERT INTO jai.fact_field_interval VALUES
   (7,'ROX-1','ROX','status',0,'','To Do','todo','', TIMESTAMP '2024-01-01', TIMESTAMP '2024-01-02', 0),
   (7,'ROX-1','ROX','status',1,'','Prog','active','', TIMESTAMP '2024-01-02', NULL, 1),
@@ -110,9 +111,19 @@ INSERT INTO jai.fact_field_interval VALUES
 	if cfd := run(QueryParams{Measure: "cfd", From: "2024-01-02", To: "2024-01-02"}); len(cfd) != 1 && len(cfd) != 2 {
 		t.Fatalf("cfd rows: %v", cfd)
 	}
+	// as_of without to: the final spine point (the as_of day) must still include open intervals.
+	open := run(QueryParams{Measure: "wip", From: "2024-01-01", AsOf: "2024-01-05"})
+	if len(open) != 5 || open[4]["slice"] != "2024-01-05" || open[4]["n"].(float64) != 1 {
+		t.Fatalf("as_of-without-to final point lost open intervals: %v", open)
+	}
 	dw := run(QueryParams{Measure: "stage_dwell", AsOf: "2024-01-11"})
 	if len(dw) != 3 {
 		t.Fatalf("dwell rows: %v", dw)
+	}
+	for _, r := range dw {
+		if r["slice"] == "active" && (r["n"].(float64) != 2 || r["total"].(float64) != 10 || r["avg"].(float64) != 5) {
+			t.Fatalf("active dwell wrong: %v", r)
+		}
 	}
 	ow := run(QueryParams{Measure: "workload_time_on_owner", AsOf: "2024-01-11"})
 	if len(ow) != 2 {
@@ -122,6 +133,12 @@ INSERT INTO jai.fact_field_interval VALUES
 	for _, r := range ow {
 		if r["slice"] == "(unknown owner)" {
 			found = true
+			if r["total"].(float64) != 10 {
+				t.Fatalf("unknown owner days: %v", r)
+			}
+		}
+		if r["slice"] == "Ann" && r["total"].(float64) != 2 {
+			t.Fatalf("Ann days: %v", r)
 		}
 	}
 	if !found {
@@ -132,7 +149,7 @@ INSERT INTO jai.fact_field_interval VALUES
 	for _, r := range sec {
 		got[r["slice"].(string)] = r["n"].(float64)
 	}
-	for k, v := range map[string]float64{"sla:compliant": 1, "sla:breached": 1, "sla:open_overdue": 1, "sla:missing_due_date": 1, "__timing": 2} {
+	for k, v := range map[string]float64{"sla:compliant": 1, "sla:breached": 1, "sla:open_overdue": 1, "sla:invalid_timestamp": 1, "sla:missing_due_date": 0, "__timing": 2} {
 		if got[k] != v {
 			t.Fatalf("security %s=%v want %v (%v)", k, got[k], v, got)
 		}
