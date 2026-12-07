@@ -209,10 +209,12 @@ func securitySQL(proj string, win shapeWindow, asOf string) string {
 	w("  WHEN num THEN list_filter(bands, lambda x: TRY_CAST(sev AS DOUBLE) >= x.ge)[1].label\n")
 	w("  WHEN element_at(dl, sev)[1] IS NOT NULL THEN sev END AS lbl FROM base),\n")
 	w("dd AS (SELECT *, CASE WHEN lbl IS NOT NULL AND NOT num THEN element_at(dl, lbl)[1]\n")
-	w("  WHEN treat <> '' AND NOT num THEN element_at(dl, treat)[1] END AS days FROM sv),\n")
+	// treat_as applies only to a genuinely missing severity, never to a present-but-unmapped one.
+	w("  WHEN treat <> '' AND NOT num AND sev IS NULL THEN element_at(dl, treat)[1] END AS days FROM sv),\n")
 	w("bkx AS (SELECT pm, sev, lbl, CASE\n")
 	w("  WHEN bad_ts THEN 'sla:invalid_timestamp'\n")
 	w("  WHEN pm AND NOT (ready AND NOT num) THEN 'sla:unjudged'\n")
+	w("  WHEN pm AND NOT num AND (dl IS NULL OR len(list_filter(map_values(dl), lambda v: v IS NULL)) > 0) THEN 'sla:policy_invalid'\n")
 	w("  WHEN pm AND days IS NULL THEN 'sla:excluded_severity'\n")
 	w("  WHEN pm AND ck IS NULL THEN 'sla:no_clock_origin'\n")
 	w("  WHEN pm AND rts IS NOT NULL THEN CASE WHEN rts <= ck + to_days(CAST(days AS INTEGER)) THEN 'sla:compliant' ELSE 'sla:breached' END\n")
@@ -238,4 +240,3 @@ func securitySQL(proj string, win shapeWindow, asOf string) string {
 	w(") ORDER BY slice\nLIMIT 100")
 	return b.String()
 }
-

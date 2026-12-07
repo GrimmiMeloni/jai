@@ -78,12 +78,8 @@ UPDATE jai.issues SET sev='Important' WHERE key='ROX-3';
 UPDATE jai.issues SET sev='' WHERE key='ROX-4';
 INSERT INTO jai.issues VALUES ('ROX-5','x','t','Open',TIMESTAMP '2024-01-01','ROX','Vuln','',NULL,'Weird');
 `)
-	run := func(sec *config.SLASecurityConfig) map[string]float64 {
+	runRaw := func(js string) map[string]float64 {
 		t.Helper()
-		js, err := SLAPolicyJSON(sec, true)
-		if err != nil {
-			t.Fatal(err)
-		}
 		eng, err := NewEngine(EngineConfig{DBPath: path, SecurityTypes: []string{"Vuln"}, SLAPolicy: js})
 		if err != nil {
 			t.Fatal(err)
@@ -99,6 +95,14 @@ INSERT INTO jai.issues VALUES ('ROX-5','x','t','Open',TIMESTAMP '2024-01-01','RO
 			got[r["slice"].(string)] = r["n"].(float64)
 		}
 		return got
+	}
+	run := func(sec *config.SLASecurityConfig) map[string]float64 {
+		t.Helper()
+		js, err := SLAPolicyJSON(sec, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return runRaw(js)
 	}
 	check := func(name string, got, want map[string]float64) {
 		t.Helper()
@@ -118,9 +122,13 @@ INSERT INTO jai.issues VALUES ('ROX-5','x','t','Open',TIMESTAMP '2024-01-01','RO
 	treat := *cat
 	treat.OnMissingSeverity = "treat_as:Important"
 	check("treat_as", run(&treat), map[string]float64{
-		// treat_as also covers unmapped severity (parity with deadlineFor).
-		"sla:excluded_severity": 0, "sla:open_overdue": 3, "sla:breached": 4, "severity:(missing)": 1,
+		// Missing severity (ROX-4) is judged as Important; present-but-unmapped (ROX-5 "Weird") stays excluded.
+		"sla:excluded_severity": 1, "sla:open_overdue": 2, "sla:breached": 3, "sla:compliant": 1,
+		"severity:(missing)": 1, "severity:(unmapped)": 1,
 	})
+	// A deadlines payload that cannot cast to MAP(VARCHAR,BIGINT) is a policy-invalid state, not severity exclusion.
+	invalid := runRaw(`{"severity_field":"sev","clock_start":"created","deadlines_days":{"Critical":"x"},"numeric":false,"treat_as":"","ready":true}`)
+	check("invalid", invalid, map[string]float64{"sla:policy_invalid": 5, "sla:excluded_severity": 0})
 	num := &config.SLASecurityConfig{SeverityField: "sev", ClockStart: "created",
 		SeverityBands: []config.SeverityBand{{Ge: 7, Label: "High"}, {Ge: 4, Label: "Medium"}}}
 	check("numeric", run(num), map[string]float64{"sla:unjudged": 5, "severity:(unmapped)": 4, "severity:(missing)": 1, "sla:compliant": 0})

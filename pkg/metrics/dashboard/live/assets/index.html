@@ -617,6 +617,10 @@ function renderSlaSummary(el, rows) {
   const notes = [];
   if (by["sla:missing_due_date"]) notes.push(by["sla:missing_due_date"].n + " excluded: missing due date");
   if (by["sla:invalid_timestamp"]) notes.push(by["sla:invalid_timestamp"].n + " excluded: invalid timestamp");
+  [["sla:excluded_severity", "excluded: missing/unmapped severity"], ["sla:unjudged", "not judged: no deadline policy (compliance unavailable)"],
+   ["sla:no_clock_origin", "excluded: no clock origin"], ["sla:policy_invalid", "not judged: SLA policy invalid"],
+   ["severity:(missing)", "missing severity"], ["severity:(unmapped)", "unmapped severity"]]
+    .forEach(([k, label]) => { if (by[k]) notes.push(by[k].n + " " + label); });
   if (notes.length) parts.push(`<div class="sla-note">${escapeHTML(notes.join("; "))}</div>`);
   el.innerHTML = parts.join("");
 }
