@@ -43,22 +43,35 @@ func TestEmbeddedCovers24(t *testing.T) {
 	}
 }
 
-// TestUnavailablePanelsAreExplicit proves shape-incompatible metrics carry a static
-// unavailable reason (never fabricated data).
-func TestUnavailablePanelsAreExplicit(t *testing.T) {
-	dbs, _ := Embedded()
-	want := map[string]bool{"cfd": true, "wip": true, "stage_dwell": true, "workload_time_on_owner": true, "security_sla": true}
-	got := map[string]bool{}
+func hasPanelWithMetricAndChart(dbs []Dashboard, metric, chart string) bool {
 	for _, d := range dbs {
 		for _, p := range d.Panels {
-			if p.Unavailable != "" && p.Metric != "" {
-				got[p.Metric] = true
+			if p.Metric == metric && p.Chart == chart && p.Unavailable == "" {
+				return true
 			}
 		}
 	}
-	for m := range want {
-		if !got[m] {
-			t.Errorf("metric %q expected an explicit unavailable card", m)
+	return false
+}
+
+// TestEmbeddedDashboards_NoInstructionUnavailablePanels proves the computed panels are
+// live (no CLI-instruction cards) with their expected chart kinds.
+func TestEmbeddedDashboards_NoInstructionUnavailablePanels(t *testing.T) {
+	dbs, err := Embedded()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range dbs {
+		for _, p := range d.Panels {
+			if strings.Contains(p.Unavailable, "jai metrics") {
+				t.Fatalf("%s panel %q still tells user to run CLI: %q", d.ID, p.Title, p.Unavailable)
+			}
+		}
+	}
+	want := map[string]string{"wip": "line", "cfd": "stacked-area", "stage_dwell": "scatter", "security_sla": "sla", "workload_time_on_owner": "bar"}
+	for metric, chart := range want {
+		if !hasPanelWithMetricAndChart(dbs, metric, chart) {
+			t.Fatalf("missing %s panel with chart %q", metric, chart)
 		}
 	}
 }

@@ -69,14 +69,18 @@ panels:
     defaults: { cohort: open }
   - title: Stage dwell (time-in-stage)
     metric: stage_dwell
+    measure: stage_dwell
+    slice: status_stage
+    segment: none
     chart: scatter
-    unavailable: >-
-      per-stage interval durations have base table fact_field_interval, not the
-      issue-grouped /q template; run `jai metrics stage_dwell`.
+    stat: p50
+    defaults: { cohort: all }
   - title: Security SLA (remediation timing + compliance buckets)
     metric: security_sla
-    chart: bar
-    unavailable: >-
-      security SLA needs configured deadlines (metrics.sla.security) and a
-      remediation-timing / compliance-bucket query shape not served by the /q
-      template; run `jai metrics security_sla`.
+    measure: security_sla
+    slice: sla_bucket
+    segment: none
+    chart: sla
+    stat: n
+    requires: security_sla
+    defaults: { cohort: all }

@@ -64,7 +64,9 @@ panels:
     defaults: { cohort: delivered }
   - title: Time on owner (event-time days held per owner)
     metric: workload_time_on_owner
+    measure: workload_time_on_owner
+    slice: owner
+    segment: none
     chart: bar
-    unavailable: >-
-      event-time days-held summed per owner has base table fact_field_interval,
-      not the issue-grouped /q template; run `jai metrics workload_time_on_owner`.
+    stat: total
+    defaults: { cohort: all }

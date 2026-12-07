@@ -2,9 +2,8 @@ id: flow
 title: Flow
 description: >-
   How does work move? Completed vs created trend (net flow), flow occupancy by
-  component, and per-sprint eventual resolution. CFD (burn-up) and daily WIP need a
-  date-spine running-total query shape the group-by /q template does not serve, so
-  they render as explicit unavailable cards (available on the CLI).
+  component, and per-sprint eventual resolution. Daily WIP and the
+  cumulative flow diagram (CFD) are computed live from status intervals.
 panels:
   - title: Issues Completed
     measure: throughput
@@ -44,13 +43,17 @@ panels:
     defaults: { cohort: resolved }
   - title: Work in progress (daily WIP)
     metric: wip
+    measure: wip
+    slice: day
+    segment: none
     chart: line
-    unavailable: >-
-      daily WIP is a date-spine snapshot series not served by the group-by /q
-      template; run `jai metrics wip`.
+    stat: n
+    defaults: { cohort: all }
   - title: Cumulative flow (CFD / burn-up)
     metric: cfd
-    chart: line
-    unavailable: >-
-      cumulative flow / burn-up needs a date-spine running-total query shape not
-      served by the group-by /q template; run `jai metrics cfd`.
+    measure: cfd
+    slice: day
+    segment: stage
+    chart: stacked-area
+    stat: n
+    defaults: { cohort: all }

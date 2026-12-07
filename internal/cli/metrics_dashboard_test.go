@@ -36,3 +36,14 @@ func TestDashboardCapabilitiesSecuritySLAConfigured(t *testing.T) {
 		t.Fatalf("security_sla should be set when a security SLA is configured, got %v", caps)
 	}
 }
+
+func TestDashboardCapabilitiesSecurityTypeClassOnly(t *testing.T) {
+	setupMetricsGlobals(t, nil, &config.MetricsConfig{
+		TypeClasses: map[string][]string{"security": {"Vulnerability"}},
+	})
+
+	pol := metrics.CompilePolicy(g.engine.Config.Metrics)
+	if caps := g.dashboardCapabilities(pol); !caps["security_sla"] {
+		t.Fatalf("security_sla should be set by type_classes.security, got %v", caps)
+	}
+}

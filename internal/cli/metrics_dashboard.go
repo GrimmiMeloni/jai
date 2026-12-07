@@ -132,7 +132,10 @@ func (app *CLI) dashboardCapabilities(pol *metrics.Policy) map[string]bool {
 		"blocker_link_types": len(pol.BlockerLinkTypes()) > 0,
 	}
 	if app.engine.Config != nil {
-		if m := app.engine.Config.Metrics; m != nil && m.SLA != nil && m.SLA.Security != nil {
+		// security_sla is satisfied by a configured security type class (ticket
+		// due-date mode) or by a configured metrics.sla.security policy.
+		if m := app.engine.Config.Metrics; m != nil &&
+			(len(m.TypeClasses["security"]) > 0 || (m.SLA != nil && m.SLA.Security != nil)) {
 			caps["security_sla"] = true
 		}
 	}
