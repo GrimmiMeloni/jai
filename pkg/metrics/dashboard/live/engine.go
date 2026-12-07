@@ -62,6 +62,13 @@ type EngineConfig struct {
 	// the measure matches nothing (the dashboard renders it as an explicit
 	// unavailable card), never fabricated data.
 	BlockerLinkTypes []string
+	// WIPStages is the effective WIP-stage set (Policy.WIPStages) bound to the
+	// `wip_stages` DuckDB variable; stage names come from the persisted
+	// build-time interval stage, never recomputed in DuckDB.
+	WIPStages []string
+	// SecurityTypes is metrics.type_classes.security, bound to `security_types`.
+	// Empty means no security class is configured (fail closed).
+	SecurityTypes []string
 }
 
 // Engine owns one long-lived `duckdb` process in JSON output mode with jai.db
@@ -75,6 +82,26 @@ type Engine struct {
 	mu         sync.Mutex
 	closed     bool
 	doneResSet bool
+
+	wipStages     []string
+	securityTypes []string
+}
+
+// WIPStages returns a copy of the WIP-stage set bound into the engine.
+func (e *Engine) WIPStages() []string { return append([]string(nil), e.wipStages...) }
+
+// SecurityTypes returns a copy of the security type class bound into the engine.
+func (e *Engine) SecurityTypes() []string { return append([]string(nil), e.securityTypes...) }
+
+// trimmedNonEmpty returns a trimmed copy of items with blanks dropped.
+func trimmedNonEmpty(items []string) []string {
+	out := make([]string, 0, len(items))
+	for _, it := range items {
+		if it = strings.TrimSpace(it); it != "" {
+			out = append(out, it)
+		}
+	}
+	return out
 }
 
 // DoneResolutionsConfigured reports whether the engine was configured with at
@@ -149,6 +176,10 @@ func (e *Engine) setup(cfg EngineConfig) error {
 	fmt.Fprintf(&b, "SET VARIABLE done_res_set = %t;\n", e.doneResSet)
 	b.WriteString("SET VARIABLE done_res = " + sqlStringList(doneRes) + ";\n")
 	b.WriteString("SET VARIABLE blocker_links = " + sqlStringList(cfg.BlockerLinkTypes) + ";\n")
+	e.wipStages = trimmedNonEmpty(cfg.WIPStages)
+	e.securityTypes = trimmedNonEmpty(cfg.SecurityTypes)
+	b.WriteString("SET VARIABLE wip_stages = " + sqlStringList(e.wipStages) + ";\n")
+	b.WriteString("SET VARIABLE security_types = " + sqlStringList(e.securityTypes) + ";\n")
 	// Session hardening for the free-form /explore/* SQL path (see
 	// docs/query-driven-explore-design.md §6, §10.1). Order matters: the ATTACH
 	// above already happened, so disabling external access cannot break it.

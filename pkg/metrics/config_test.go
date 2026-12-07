@@ -1,10 +1,29 @@
 package metrics
 
 import (
+	"reflect"
+	"sort"
 	"testing"
 
 	"github.com/sthadka/jai/v7/pkg/config"
 )
+
+func TestPolicy_WIPStagesDefaultActive(t *testing.T) {
+	pol := CompilePolicy(nil)
+	if got := pol.WIPStages(); len(got) != 1 || got[0] != StageActive {
+		t.Fatalf("WIPStages() = %#v", got)
+	}
+}
+
+func TestPolicy_WIPStagesUsesConfigured(t *testing.T) {
+	pol := CompilePolicy(&config.MetricsConfig{WIPStages: []string{StageActive, StageWaiting}})
+	got := pol.WIPStages()
+	sort.Strings(got)
+	want := []string{StageActive, StageWaiting}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %#v want %#v", got, want)
+	}
+}
 
 // Two distinct tenant taxonomies must produce correct mapping with no code change.
 func TestStageFor_TwoTenants(t *testing.T) {

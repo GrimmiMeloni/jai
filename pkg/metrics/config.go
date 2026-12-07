@@ -383,6 +383,16 @@ func (p *Policy) StageFor(statusID, statusName, statusCategory string) StageMapp
 // IsWIPStage reports whether a stage counts as work-in-progress / cycle-time active.
 func (p *Policy) IsWIPStage(stage string) bool { return p.wipStages[stage] }
 
+// WIPStages returns the effective WIP-stage set, applying the compiler default [active].
+func (p *Policy) WIPStages() []string {
+	out := make([]string, 0, len(p.wipStages))
+	for s := range p.wipStages {
+		out = append(out, s)
+	}
+	sort.Strings(out)
+	return out
+}
+
 // IsDoneResolution reports whether a resolution counts as genuine delivery. Only
 // meaningful when DoneResolutionsConfigured is true.
 func (p *Policy) IsDoneResolution(res string) bool { return p.doneResolutions[strings.TrimSpace(res)] }

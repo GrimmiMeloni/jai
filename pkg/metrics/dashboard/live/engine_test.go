@@ -8,6 +8,39 @@ import (
 	"time"
 )
 
+func TestEngineBindsWIPStagesAndSecurityTypes(t *testing.T) {
+	dbPath := buildFixtureDB(t) // self-skips when duckdb is absent
+	engine, err := NewEngine(EngineConfig{
+		DBPath:        dbPath,
+		WIPStages:     []string{"active", "waiting"},
+		SecurityTypes: []string{"Vuln'erability"},
+	})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	t.Cleanup(func() { engine.Close() })
+	rows, err := engine.Query("SELECT len(getvariable('wip_stages')) AS w, len(getvariable('security_types')) AS s, list_contains(getvariable('security_types'), 'Vuln''erability') AS has")
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("query: rows=%v err=%v", rows, err)
+	}
+	if rows[0]["w"] != float64(2) || rows[0]["s"] != float64(1) || rows[0]["has"] != true {
+		t.Fatalf("unexpected bound vars: %+v", rows[0])
+	}
+	if len(engine.WIPStages()) != 2 || len(engine.SecurityTypes()) != 1 {
+		t.Fatalf("accessors: %v %v", engine.WIPStages(), engine.SecurityTypes())
+	}
+
+	empty, err := NewEngine(EngineConfig{DBPath: dbPath})
+	if err != nil {
+		t.Fatalf("NewEngine empty: %v", err)
+	}
+	t.Cleanup(func() { empty.Close() })
+	rows, err = empty.Query("SELECT len(getvariable('wip_stages')) AS w, len(getvariable('security_types')) AS s")
+	if err != nil || len(rows) != 1 || rows[0]["w"] != float64(0) || rows[0]["s"] != float64(0) {
+		t.Fatalf("empty lists: rows=%v err=%v", rows, err)
+	}
+}
+
 // TestEngineLockdownBlocksFilesystem proves the session hardening applied in
 // setup() seals the free-form SQL surface: enable_external_access=false (made
 // permanent by lock_configuration) makes any filesystem read fail, while the

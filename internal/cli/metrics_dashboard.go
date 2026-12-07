@@ -62,10 +62,17 @@ Examples:
 func (app *CLI) runMetricsDashboardLive() error {
 	_, pol, store := app.metricsService()
 
+	var securityTypes []string
+	if app.engine.Config != nil && app.engine.Config.Metrics != nil {
+		securityTypes = append([]string(nil), app.engine.Config.Metrics.TypeClasses["security"]...)
+	}
+
 	engine, err := live.NewEngine(live.EngineConfig{
 		DBPath:           app.engine.Config.DB.Path,
 		DoneResolutions:  pol.DoneResolutions(),
 		BlockerLinkTypes: pol.BlockerLinkTypes(),
+		WIPStages:        pol.WIPStages(),
+		SecurityTypes:    securityTypes,
 	})
 	if err != nil {
 		if errors.Is(err, live.ErrDuckDBNotFound) {
