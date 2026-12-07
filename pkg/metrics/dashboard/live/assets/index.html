@@ -774,7 +774,7 @@ async function refreshQueryPanels() {
         if (!pts.length) { qp.chart.clear(); qp.statusEl.textContent = "no data in scope"; return; }
         let option;
         const keepOrder = spec.x === "priority" && prioritiesRanked();
-        if (chartType === "line" || chartType === "area") option = catLineOption(pts, hasSeg, chartType === "area", keepOrder);
+        if (chartType === "line" || chartType === "area" || chartType === "stacked-area") option = catLineOption(pts, hasSeg, chartType !== "line", keepOrder, chartType === "stacked-area");
         else if (chartType === "scatter") option = sqlScatterOption(pts, hasSeg, keepOrder);
         else if (chartType === "pie") option = pieOption(pts);
         else option = catBarOption(pts, hasSeg, keepOrder);
@@ -1053,7 +1053,7 @@ function renderSqlChart() {
     if (!sqlChartInst) sqlChartInst = echarts.init(chartDiv, null, { renderer: "canvas" });
     let option;
     const keepOrder = spec.x === "priority" && prioritiesRanked();
-    if (chartType === "line" || chartType === "area") option = catLineOption(pts, hasSeg, chartType === "area", keepOrder);
+    if (chartType === "line" || chartType === "area" || chartType === "stacked-area") option = catLineOption(pts, hasSeg, chartType !== "line", keepOrder, chartType === "stacked-area");
     else if (chartType === "scatter") option = sqlScatterOption(pts, hasSeg, keepOrder);
     else if (chartType === "pie") option = pieOption(pts);
     else option = catBarOption(pts, hasSeg, keepOrder);
