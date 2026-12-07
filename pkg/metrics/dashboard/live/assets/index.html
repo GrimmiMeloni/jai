@@ -84,6 +84,8 @@
   .panel h3 { font-size: 13px; margin: 0 0 2px; font-weight: 600; }
   .panel .pmeta { font-size: 11px; color: var(--muted); margin-bottom: 8px; }
   .panel .pchart { width: 100%; height: 300px; }
+.sla-summary { font-size: 13px; margin: 6px 0; }
+.sla-note { color: var(--muted); font-size: 12px; margin-top: 4px; }
   .panel .pstatus { font-size: 11px; color: var(--muted); min-height: 14px; margin-top: 4px; }
   .panel .pstatus.err { color: #d14b4b; font-weight: 600; }
   .panel.unavailable { border-style: dashed; }
@@ -183,6 +185,7 @@
             <option value="bar">Bar</option>
             <option value="line">Line</option>
             <option value="area">Area</option>
+            <option value="stacked-area">Stacked area</option>
             <option value="scatter">Scatter (p50/p85/p95)</option>
           </select>
         </label>
@@ -216,6 +219,7 @@
             <option value="bar">Bar</option>
             <option value="line">Line</option>
             <option value="area">Area</option>
+            <option value="stacked-area">Stacked area</option>
             <option value="scatter">Scatter</option>
             <option value="pie">Pie</option>
             <option value="table">Table</option>
@@ -449,12 +453,12 @@ function barOption(panel, rows) {
   return catBarOption(pts, hasSeg, panel.slice === "priority" && prioritiesRanked());
 }
 
-function lineOption(panel, rows) {
-  const area = panel.chart === "area";
+function lineOption(panel, rows, stacked) {
+  const area = panel.chart === "area" || !!stacked;
   const segs = [...new Set(rows.map(r => r.segment))];
   const hasSeg = state.segment && state.segment !== "none" && segs.length > 1 && segs.some(s => s !== "");
   const pts = rows.map(r => ({ x: r.slice, series: r.segment, y: Number(yVal(r, panel)) }));
-  return catLineOption(pts, hasSeg, area, panel.slice === "priority" && prioritiesRanked());
+  return catLineOption(pts, hasSeg, area, panel.slice === "priority" && prioritiesRanked(), stacked);
 }
 function gradient(color) {
   return { color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [{ offset: 0, color: color + "55" }, { offset: 1, color: color + "05" }]) };
@@ -487,16 +491,22 @@ function catBarOption(pts, hasSeg, keepRowOrder) {
   return baseOption({ xAxis: catAxis(cats), yAxis: valAxis(), series, legend: hasSeg ? {} : undefined });
 }
 
-function catLineOption(pts, hasSeg, area, keepRowOrder) {
+const STAGE_ORDER = ["todo", "active", "waiting", "done", "unknown"];
+function catLineOption(pts, hasSeg, area, keepRowOrder, stacked) {
   const pal = palette();
   const segs = [...new Set(pts.map(p => p.series))];
+  if (stacked && hasSeg) {
+    const rank = s => { const i = STAGE_ORDER.indexOf(s); return i < 0 ? STAGE_ORDER.length : i; };
+    segs.sort((a, b) => rank(a) - rank(b) || String(a).localeCompare(String(b)));
+  }
   const cats = keepRowOrder ? [...new Set(pts.map(p => p.x))] : [...new Set(pts.map(p => p.x))].sort();
   let series;
   if (hasSeg) {
     series = segs.map((s, i) => ({
       name: s === "" ? "(none)" : s, type: "line", showSymbol: false,
       lineStyle: { color: pal[i % pal.length] }, itemStyle: { color: pal[i % pal.length] },
-      areaStyle: area ? { opacity: 0.18 } : undefined,
+      stack: stacked ? "total" : undefined,
+      areaStyle: stacked ? { opacity: 0.45 } : area ? { opacity: 0.18 } : undefined,
       data: cats.map(c => { const p = pts.find(p => p.x === c && p.series === s); return p ? Number(p.y) : null; }),
     }));
   } else {
@@ -582,10 +592,41 @@ function scatterOption(panel, rows) {
   });
 }
 
+// Security SLA card: bucket bars as ECharts, timing summary + exclusion note as
+// DOM (renderSlaSummary). Rows: sla:* buckets plus an optional __timing row.
+const SLA_BUCKETS = [
+  ["sla:compliant", "Compliant"], ["sla:breached", "Breached"],
+  ["sla:open_overdue", "Open overdue"], ["sla:open_within", "Open within SLA"],
+];
+function slaOption(panel, rows) {
+  const by = {};
+  rows.forEach(r => { by[r.slice] = r; });
+  const present = SLA_BUCKETS.filter(b => by[b[0]]);
+  if (!present.length) return { series: [] };   // timing-only: summary DOM says "not configured"
+  const pts = present.map(b => ({ x: b[1], series: "", y: Number(by[b[0]].n || 0) }));
+  return catBarOption(pts, false, true);
+}
+function renderSlaSummary(el, rows) {
+  const by = {};
+  rows.forEach(r => { by[r.slice] = r; });
+  const parts = [];
+  const tm = by["__timing"];
+  const d = v => v == null ? "-" : trimNum(Number(v)) + "d";
+  if (tm) parts.push(`<div class="sla-timing"><b>Remediation</b> p50 ${d(tm.p50)} · p85 ${d(tm.p85)} · avg ${d(tm.avg)} · total ${d(tm.total)} · n ${tm.n}</div>`);
+  if (!SLA_BUCKETS.some(b => by[b[0]])) parts.push(`<div class="sla-note">Compliance not configured.</div>`);
+  const notes = [];
+  if (by["sla:missing_due_date"]) notes.push(by["sla:missing_due_date"].n + " excluded: missing due date");
+  if (by["sla:invalid_timestamp"]) notes.push(by["sla:invalid_timestamp"].n + " excluded: invalid timestamp");
+  if (notes.length) parts.push(`<div class="sla-note">${escapeHTML(notes.join("; "))}</div>`);
+  el.innerHTML = parts.join("");
+}
+
 function buildOption(panel, rows) {
   switch (panel.chart) {
     case "scatter": return scatterOption(panel, rows);
     case "line": case "area": return lineOption(panel, rows);
+    case "stacked-area": return lineOption(panel, rows, true);
+    case "sla": return slaOption(panel, rows);
     default: return barOption(panel, rows);
   }
 }
@@ -605,6 +646,7 @@ function disposeAll() {
   $("grid").innerHTML = "";
 }
 
+const NO_DRILL_MEASURES = ["wip", "cfd", "stage_dwell", "workload_time_on_owner", "security_sla"];
 function buildDashboard(d) {
   disposeAll();
   $("desc").textContent = d.description || "";
@@ -648,6 +690,8 @@ function buildDashboard(d) {
       grid.appendChild(card);
       continue;
     }
+    let slaEl = null;
+    if (panel.chart === "sla") { slaEl = document.createElement("div"); slaEl.className = "sla-summary"; card.appendChild(slaEl); }
     const chartDiv = document.createElement("div"); chartDiv.className = "pchart"; card.appendChild(chartDiv);
     const status = document.createElement("div"); status.className = "pstatus"; card.appendChild(status);
     const det = document.createElement("details"); det.className = "sqlbox";
@@ -655,8 +699,9 @@ function buildDashboard(d) {
     card.appendChild(det);
     grid.appendChild(card);
     const chart = echarts.init(chartDiv, null, { renderer: "canvas" });
-    chartPanels.push({ panel, chart, statusEl: status, sqlPre: det.querySelector("pre") });
-    chart.on("click", p => openIssues(panel, p));
+    chartPanels.push({ panel, chart, statusEl: status, slaEl, sqlPre: det.querySelector("pre") });
+    // Interval-derived panels have no issue cohort; drill-through would mislead.
+    if (!NO_DRILL_MEASURES.includes(panel.measure)) chart.on("click", p => openIssues(panel, p));
   }
 }
 function tileLabel(panel) {
@@ -782,8 +827,10 @@ async function refreshCharts() {
       const res = await runQ(panelParams(cp.panel));
       cp.sqlPre.textContent = res.sql || "";
       const rows = res.rows || [];
+      if (cp.slaEl) cp.slaEl.innerHTML = "";
       if (!rows.length) { cp.chart.clear(); cp.statusEl.textContent = "no data in scope"; return; }
       cp.statusEl.textContent = "";
+      if (cp.slaEl) renderSlaSummary(cp.slaEl, rows);
       cp.chart.setOption(buildOption(cp.panel, rows), true);
       cp.chart.resize();
     } catch (e) {

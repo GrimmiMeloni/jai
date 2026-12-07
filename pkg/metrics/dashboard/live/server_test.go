@@ -566,3 +566,15 @@ func TestLiveNumberTileCurrentAndPrior(t *testing.T) {
 		t.Fatalf("prior slice=none must return at most one aggregate row, got %d", len(prows))
 	}
 }
+
+func TestLiveAssetsExposeNewChartTypes(t *testing.T) {
+	body, err := assets.ReadFile("assets/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`case "stacked-area"`, `case "sla"`, `__timing`} {
+		if !strings.Contains(string(body), want) {
+			t.Fatalf("asset missing %q", want)
+		}
+	}
+}
