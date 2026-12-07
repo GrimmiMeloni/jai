@@ -190,3 +190,21 @@ func TestReassignmentThrash_Distribution(t *testing.T) {
 		t.Errorf("min changes = %v, want 0", r.Distribution.Min)
 	}
 }
+
+// TestConsistency_TimeOnOwnerMatchesLive mirrors live TestLiveConsistentWithGo:
+// owner Ada from day 3 (2024-01-03), open, as_of day 6 => 3 days.
+func TestConsistency_TimeOnOwnerMatchesLive(t *testing.T) {
+	pol := workloadPolicy()
+	database, store, svc := workloadService(t, pol)
+	upIssueFull(t, database, "T-1", "PW", "Story", "In Progress", "In Progress", day(3), "", "", "Ada", true)
+	if _, err := NewBuilder(store, pol).BuildAll(timeOf(6), nil); err != nil {
+		t.Fatal(err)
+	}
+	r, err := svc.Compute(Query{Metric: MetricWorkloadTimeOnOwner, AsOf: timeOf(6)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Counts["Ada"] != 3 {
+		t.Fatalf("Ada days = %d, want 3 (counts=%v)", r.Counts["Ada"], r.Counts)
+	}
+}

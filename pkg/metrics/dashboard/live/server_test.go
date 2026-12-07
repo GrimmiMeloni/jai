@@ -617,11 +617,22 @@ INSERT INTO jai.fact_field_interval VALUES
 		out := map[string]map[string]any{}
 		rows, _ := body["rows"].([]any)
 		for _, r := range rows {
-			m, _ := r.(map[string]any)
-			out[m["slice"].(string)] = m
+			m, ok := r.(map[string]any)
+			if !ok {
+				t.Fatalf("%s: unexpected row type %T", measure, r)
+			}
+			s, ok := m["slice"].(string)
+			if !ok {
+				t.Fatalf("%s: row without string slice: %v", measure, m)
+			}
+			out[s] = m
 		}
 		return out
 	}
+	// Expected values are mirrored by the Go-service tests in pkg/metrics:
+	// TestConsistency_StageDwellMatchesLive (active 2d, waiting 5d),
+	// TestConsistency_TimeOnOwnerMatchesLive (Ada 3d),
+	// TestConsistency_SecuritySLAMatchesLive (compliant/open_overdue/missing_due_date = 1/1/1).
 	dw := rowsBy("stage_dwell")
 	if dw["active"]["n"].(float64) != 1 || dw["active"]["p50"].(float64) != 2 ||
 		dw["waiting"]["n"].(float64) != 1 || dw["waiting"]["p50"].(float64) != 5 {
