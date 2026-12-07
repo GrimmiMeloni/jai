@@ -163,6 +163,9 @@ type QueryParams struct {
 	From    string
 	To      string
 	Cohort  string
+	// AsOf (YYYY-MM-DD, optional) ages open intervals for shape measures; unset
+	// means the query time.
+	AsOf string
 }
 
 // Whitelist builds queries against the fixed template. It holds the set of
@@ -266,12 +269,20 @@ type queryParts struct {
 	// order its values by the synced Jira rank (jai.priorities) instead of count.
 	sliceIsPriority bool
 	segIsPriority   bool
+	// shape marks a server-authored shape measure (BuildShapeQuery); shapeParams
+	// are its inputs. Shape measures are not drillable to /issues.
+	shape       bool
+	shapeParams QueryParams
 }
 
 // parts validates every token and builds the shared FROM/JOIN/WHERE fragments. It
 // returns a 400-worthy error for any non-whitelisted token or malformed date.
 func (w *Whitelist) parts(raw QueryParams) (queryParts, error) {
 	p := raw.withDefaults()
+
+	if shapeMeasures[p.Measure] {
+		return w.partsShape(p)
+	}
 
 	m, ok := measures[p.Measure]
 	if !ok {
@@ -367,6 +378,9 @@ func (w *Whitelist) Build(raw QueryParams) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if qp.shape {
+		return BuildShapeQuery(qp.shapeParams.withDefaults())
+	}
 	m := qp.measure
 
 	// Aggregation columns: percentiles/avg/total for value measures; NULL for
@@ -428,6 +442,9 @@ func (w *Whitelist) BuildIssues(raw QueryParams, sliceVal, segVal string, limit 
 	qp, err := w.parts(raw)
 	if err != nil {
 		return "", err
+	}
+	if qp.shape {
+		return "", fmt.Errorf("measure %q: unsupported for interval-derived panel (no issue drill-through)", qp.shapeParams.Measure)
 	}
 	m := qp.measure
 	where := append([]string(nil), qp.where...)

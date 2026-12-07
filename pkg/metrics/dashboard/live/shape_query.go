@@ -1,0 +1,197 @@
+package live
+
+import (
+	"fmt"
+	"strings"
+)
+
+// shapeMeasures are measure tokens served by server-authored interval/date-spine
+// queries instead of the fact_issue_flow template. They validate their own
+// token set and are NOT drillable to /issues (no per-issue rows exist for them).
+var shapeMeasures = map[string]bool{
+	"wip": true, "cfd": true, "stage_dwell": true,
+	"workload_time_on_owner": true, "security_sla": true,
+}
+
+// stageOrderExpr mirrors metrics.StageOrder: todo, active, waiting, done, unknown.
+// %s is replaced with the column holding the stage name.
+const stageOrderFmt = "CASE %s WHEN 'todo' THEN 0 WHEN 'active' THEN 1 WHEN 'waiting' THEN 2 WHEN 'done' THEN 3 ELSE 4 END"
+
+func stageOrder(col string) string { return fmt.Sprintf(stageOrderFmt, col) }
+
+// partsShape validates the project against the active set and the dates by
+// format, and returns a queryParts flagged as a shape query. Grain and cohort
+// are ignored for shapes.
+func (w *Whitelist) partsShape(p QueryParams) (queryParts, error) {
+	if p.Project != "" && p.Project != "all" {
+		w.mu.RLock()
+		known := w.projects[p.Project]
+		w.mu.RUnlock()
+		if !known {
+			return queryParts{}, fmt.Errorf("unknown project %q", p.Project)
+		}
+	}
+	if _, err := shapeDates(p); err != nil {
+		return queryParts{}, err
+	}
+	return queryParts{shape: true, shapeParams: p}, nil
+}
+
+type shapeWindow struct{ from, to, asOf string }
+
+// shapeDates validates from/to/as_of as YYYY-MM-DD and returns canonical values.
+func shapeDates(p QueryParams) (shapeWindow, error) {
+	var out shapeWindow
+	for _, f := range []struct {
+		name string
+		in   string
+		dst  *string
+	}{{"from", p.From, &out.from}, {"to", p.To, &out.to}, {"as_of", p.AsOf, &out.asOf}} {
+		if f.in == "" {
+			continue
+		}
+		d, err := parseDate(f.in)
+		if err != nil {
+			return out, fmt.Errorf("invalid %s date %q", f.name, f.in)
+		}
+		*f.dst = d
+	}
+	return out, nil
+}
+
+// BuildShapeQuery assembles the server-authored SQL for a shape measure. The only
+// client-derived text is the project (membership-validated by Whitelist.partsShape
+// and escaped here) and canonical YYYY-MM-DD dates.
+func BuildShapeQuery(raw QueryParams) (string, error) {
+	p := raw
+	if !shapeMeasures[p.Measure] {
+		return "", fmt.Errorf("unknown shape measure %q", p.Measure)
+	}
+	win, err := shapeDates(p)
+	if err != nil {
+		return "", err
+	}
+	proj := ""
+	if p.Project != "" && p.Project != "all" {
+		proj = sqlEscape(p.Project)
+	}
+	// Open intervals age to the query as_of; wall clock only when none is given.
+	asOf := "CAST(current_timestamp AS TIMESTAMP)"
+	if win.asOf != "" {
+		asOf = "TIMESTAMP '" + win.asOf + " 00:00:00'"
+	}
+	switch p.Measure {
+	case "wip", "cfd":
+		return spineSQL(p.Measure, proj, win, asOf), nil
+	case "stage_dwell":
+		return dwellSQL("status", "COALESCE(NULLIF(f.stage, ''), 'unknown')", proj, win, asOf, stageOrder("slice")+", slice"), nil
+	case "workload_time_on_owner":
+		owner := "CASE WHEN f.provenance = 'unknown' THEN '(unknown owner)' " +
+			"WHEN trim(COALESCE(f.value, '')) = '' THEN COALESCE(NULLIF(trim(f.value_id), ''), '(Unassigned)') " +
+			"WHEN lower(trim(f.value)) = 'unassigned' THEN '(Unassigned)' ELSE trim(f.value) END"
+		return dwellSQL("assignee", owner, proj, win, asOf, "total DESC, slice"), nil
+	default:
+		return securitySQL(proj, win, asOf), nil
+	}
+}
+
+// intervalCTE selects intervals of one field for the active generation, aging
+// open intervals to as_of. Timestamps are TRY_CAST because the scan is all-varchar.
+func intervalCTE(field, keyExpr, proj, asOf string) string {
+	var b strings.Builder
+	b.WriteString("as_of_ts AS (SELECT " + asOf + " AS t),\n")
+	b.WriteString("iv AS (SELECT f.issue_key AS issue_key, " + keyExpr + " AS k,\n")
+	b.WriteString("  TRY_CAST(f.entered_at AS TIMESTAMP) AS s,\n")
+	b.WriteString("  COALESCE(TRY_CAST(f.exited_at AS TIMESTAMP), (SELECT t FROM as_of_ts)) AS e\n")
+	b.WriteString("FROM jai.fact_field_interval f\n")
+	b.WriteString("WHERE f.generation = getvariable('g') AND field = '" + field + "'\n")
+	if proj != "" {
+		b.WriteString("  AND f.project = '" + proj + "'\n")
+	}
+	b.WriteString("  AND TRY_CAST(f.entered_at AS TIMESTAMP) IS NOT NULL)")
+	return b.String()
+}
+
+func spineSQL(measure, proj string, win shapeWindow, asOf string) string {
+	lo := "(SELECT CAST(min(s) AS DATE) FROM iv)"
+	if win.from != "" {
+		lo = "DATE '" + win.from + "'"
+	}
+	hi := "CAST((SELECT t FROM as_of_ts) AS DATE)"
+	if win.to != "" {
+		hi = "DATE '" + win.to + "'"
+	}
+	var b strings.Builder
+	b.WriteString("WITH " + intervalCTE("status", "COALESCE(NULLIF(f.stage, ''), 'unknown')", proj, asOf) + ",\n")
+	b.WriteString("spine AS (SELECT CAST(d AS TIMESTAMP) AS day FROM generate_series(" + lo + ", " + hi + ", INTERVAL 1 DAY) AS g(d))\n")
+	if measure == "wip" {
+		b.WriteString("SELECT CAST(CAST(spine.day AS DATE) AS VARCHAR) AS slice, '' AS segment,\n")
+		b.WriteString("  count(DISTINCT iv.issue_key) AS n, NULL AS p50, NULL AS p85, NULL AS p95, NULL AS avg, NULL AS total\n")
+		b.WriteString("FROM spine LEFT JOIN iv ON iv.s <= spine.day AND iv.e > spine.day AND list_contains(getvariable('wip_stages'), iv.k)\n")
+		b.WriteString("GROUP BY slice\nORDER BY slice\nLIMIT 5000")
+		return b.String()
+	}
+	b.WriteString("SELECT CAST(CAST(spine.day AS DATE) AS VARCHAR) AS slice, iv.k AS segment,\n")
+	b.WriteString("  count(DISTINCT iv.issue_key) AS n, NULL AS p50, NULL AS p85, NULL AS p95, NULL AS avg, NULL AS total\n")
+	b.WriteString("FROM spine JOIN iv ON iv.s <= spine.day AND iv.e > spine.day\n")
+	b.WriteString("GROUP BY slice, segment\n")
+	b.WriteString("ORDER BY slice, " + stageOrder("segment") + ", segment\nLIMIT 20000")
+	return b.String()
+}
+
+func dwellSQL(field, keyExpr, proj string, win shapeWindow, asOf, order string) string {
+	var b strings.Builder
+	b.WriteString("WITH " + intervalCTE(field, keyExpr, proj, asOf) + ",\n")
+	b.WriteString("d AS (SELECT k, greatest(epoch(e) - epoch(s), 0) / 86400.0 AS days FROM iv WHERE 1 = 1")
+	if win.from != "" {
+		b.WriteString(" AND e >= TIMESTAMP '" + win.from + " 00:00:00'")
+	}
+	if win.to != "" {
+		b.WriteString(" AND s < TIMESTAMP '" + win.to + " 00:00:00' + INTERVAL 1 DAY")
+	}
+	b.WriteString(")\n")
+	b.WriteString("SELECT k AS slice, '' AS segment, count(*) AS n,\n")
+	b.WriteString("  round(quantile_cont(days, 0.50), 3) AS p50, round(quantile_cont(days, 0.85), 3) AS p85, round(quantile_cont(days, 0.95), 3) AS p95,\n")
+	b.WriteString("  round(avg(days), 3) AS avg, round(sum(days), 3) AS total\n")
+	b.WriteString("FROM d GROUP BY slice\n")
+	b.WriteString("ORDER BY " + order + "\nLIMIT 1000")
+	return b.String()
+}
+
+// securitySQL implements ticket-due-date SLA mode over jai.issues. Date-only
+// comparison: resolved on/before due is compliant; only open after due is
+// overdue. Missing due dates get their own bucket, never compliant. An empty
+// security_types binding matches nothing (zero rows).
+func securitySQL(proj string, win shapeWindow, asOf string) string {
+	var b strings.Builder
+	b.WriteString("WITH as_of_ts AS (SELECT " + asOf + " AS t),\n")
+	b.WriteString("base AS (SELECT CAST(TRY_CAST(i.created AS TIMESTAMP) AS DATE) AS c,\n")
+	b.WriteString("  CAST(TRY_CAST(NULLIF(i.resolved, '') AS TIMESTAMP) AS DATE) AS r,\n")
+	b.WriteString("  CAST(TRY_CAST(NULLIF(i.due_date, '') AS TIMESTAMP) AS DATE) AS due\n")
+	b.WriteString("FROM jai.issues i\nWHERE list_contains(getvariable('security_types'), i.type)\n")
+	if proj != "" {
+		b.WriteString("  AND i.project = '" + proj + "'\n")
+	}
+	if win.from != "" {
+		b.WriteString("  AND CAST(TRY_CAST(i.created AS TIMESTAMP) AS DATE) >= DATE '" + win.from + "'\n")
+	}
+	if win.to != "" {
+		b.WriteString("  AND CAST(TRY_CAST(i.created AS TIMESTAMP) AS DATE) <= DATE '" + win.to + "'\n")
+	}
+	b.WriteString("),\n")
+	b.WriteString("bk AS (SELECT CASE\n")
+	b.WriteString("  WHEN due IS NULL THEN 'sla:missing_due_date'\n")
+	b.WriteString("  WHEN r IS NOT NULL AND r <= due THEN 'sla:compliant'\n")
+	b.WriteString("  WHEN r IS NOT NULL THEN 'sla:breached'\n")
+	b.WriteString("  WHEN CAST((SELECT t FROM as_of_ts) AS DATE) > due THEN 'sla:open_overdue'\n")
+	b.WriteString("  ELSE 'sla:open_within' END AS slice FROM base),\n")
+	b.WriteString("tm AS (SELECT greatest(date_diff('day', c, r), 0) * 1.0 AS days FROM base WHERE r IS NOT NULL AND c IS NOT NULL)\n")
+	b.WriteString("SELECT * FROM (\n")
+	b.WriteString("SELECT slice, '' AS segment, count(*) AS n, NULL AS p50, NULL AS p85, NULL AS p95, NULL AS avg, NULL AS total FROM bk GROUP BY slice\n")
+	b.WriteString("UNION ALL\n")
+	b.WriteString("SELECT '__timing' AS slice, '' AS segment, count(*) AS n,\n")
+	b.WriteString("  round(quantile_cont(days, 0.50), 3), round(quantile_cont(days, 0.85), 3), round(quantile_cont(days, 0.95), 3), round(avg(days), 3), round(sum(days), 3)\n")
+	b.WriteString("FROM tm HAVING count(*) > 0\n")
+	b.WriteString(") ORDER BY slice\nLIMIT 100")
+	return b.String()
+}

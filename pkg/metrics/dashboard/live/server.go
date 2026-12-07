@@ -226,6 +226,7 @@ func (s *Server) handleQuery(w http.ResponseWriter, r *http.Request) {
 		From:    q.Get("from"),
 		To:      q.Get("to"),
 		Cohort:  q.Get("cohort"),
+		AsOf:    q.Get("as_of"),
 	}
 	sql, err := s.whitelist.Build(params)
 	if err != nil {
