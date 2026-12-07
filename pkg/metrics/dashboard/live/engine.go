@@ -8,13 +8,17 @@ package live
 
 import (
 	"bufio"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os/exec"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/sthadka/jai/v7/pkg/config"
 )
 
 // eoqMarker is the sentinel column name emitted after every query so the reader
@@ -69,6 +73,9 @@ type EngineConfig struct {
 	// SecurityTypes is metrics.type_classes.security, bound to `security_types`.
 	// Empty means no security class is configured (fail closed).
 	SecurityTypes []string
+	// SLAPolicy is the prevalidated metrics.sla.security policy JSON (see
+	// SLAPolicyJSON), bound to `sla_policy`. Empty selects ticket-due-date mode.
+	SLAPolicy string
 }
 
 // Engine owns one long-lived `duckdb` process in JSON output mode with jai.db
@@ -92,6 +99,50 @@ func (e *Engine) WIPStages() []string { return append([]string(nil), e.wipStages
 
 // SecurityTypes returns a copy of the security type class bound into the engine.
 func (e *Engine) SecurityTypes() []string { return append([]string(nil), e.securityTypes...) }
+
+var slaIdentRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+// SLAPolicyJSON serializes an already-validated metrics.sla.security policy for
+// the `sla_policy` DuckDB variable. policyValid is Policy.Enabled(sla). The
+// severity_field/clock_start names must match ^[A-Za-z_][A-Za-z0-9_]*$ (they are
+// used only as JSON keys in SQL, never interpolated); an invalid name makes the
+// policy not-ready so compliance is not claimed. A nil sec returns "" (ticket
+// due-date mode).
+func SLAPolicyJSON(sec *config.SLASecurityConfig, policyValid bool) (string, error) {
+	if sec == nil {
+		return "", nil
+	}
+	sf, cs := strings.TrimSpace(sec.SeverityField), strings.TrimSpace(sec.ClockStart)
+	identOK := slaIdentRE.MatchString(sf) && slaIdentRE.MatchString(cs)
+	numeric := len(sec.SeverityBands) > 0 && len(sec.DeadlinesDays) == 0
+	treat := ""
+	if om := strings.TrimSpace(sec.OnMissingSeverity); strings.HasPrefix(om, "treat_as:") {
+		treat = strings.TrimSpace(strings.TrimPrefix(om, "treat_as:"))
+	}
+	deadlines := map[string]int{}
+	for k, v := range sec.DeadlinesDays {
+		deadlines[strings.TrimSpace(k)] = v
+	}
+	bands := make([]map[string]any, 0, len(sec.SeverityBands))
+	for _, b := range sec.SeverityBands {
+		bands = append(bands, map[string]any{"ge": b.Ge, "label": strings.TrimSpace(b.Label)})
+	}
+	if !slaIdentRE.MatchString(sf) {
+		sf = ""
+	}
+	if !slaIdentRE.MatchString(cs) {
+		cs = ""
+	}
+	out, err := json.Marshal(map[string]any{
+		"severity_field": sf, "clock_start": cs, "deadlines_days": deadlines,
+		"severity_bands": bands, "numeric": numeric, "treat_as": treat,
+		"ready": policyValid && identOK,
+	})
+	if err != nil {
+		return "", fmt.Errorf("encode sla policy: %w", err)
+	}
+	return string(out), nil
+}
 
 // trimmedNonEmpty returns a trimmed copy of items with blanks dropped.
 func trimmedNonEmpty(items []string) []string {
@@ -180,6 +231,7 @@ func (e *Engine) setup(cfg EngineConfig) error {
 	e.securityTypes = trimmedNonEmpty(cfg.SecurityTypes)
 	b.WriteString("SET VARIABLE wip_stages = " + sqlStringList(e.wipStages) + ";\n")
 	b.WriteString("SET VARIABLE security_types = " + sqlStringList(e.securityTypes) + ";\n")
+	b.WriteString("SET VARIABLE sla_policy = '" + sqlEscape(cfg.SLAPolicy) + "';\n")
 	// Session hardening for the free-form /explore/* SQL path (see
 	// docs/query-driven-explore-design.md §6, §10.1). Order matters: the ATTACH
 	// above already happened, so disabling external access cannot break it.

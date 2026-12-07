@@ -3,6 +3,8 @@ package live
 import (
 	"strings"
 	"testing"
+
+	"github.com/sthadka/jai/v7/pkg/config"
 )
 
 func TestBuildShapeQuery_WIPUsesDateSpineAndProjectLiteral(t *testing.T) {
@@ -37,6 +39,93 @@ func TestBuildShapeQuery_SecurityDueDateBuckets(t *testing.T) {
 			t.Fatalf("missing %q in %s", want, sql)
 		}
 	}
+}
+
+func TestBuildShapeQuery_SecuritySeverityBindsPolicyVariable(t *testing.T) {
+	sql, err := BuildShapeQuery(QueryParams{Measure: "security_sla"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"getvariable('sla_policy')", "sla:excluded_severity", "sla:unjudged", "severity:(missing)", "severity:(unmapped)"} {
+		if !strings.Contains(sql, want) {
+			t.Fatalf("missing %q", want)
+		}
+	}
+}
+
+func TestSLAPolicyJSON_RejectsUnsafeIdentifiers(t *testing.T) {
+	sec := &config.SLASecurityConfig{SeverityField: "sev'; DROP", ClockStart: "created", DeadlinesDays: map[string]int{"High": 7}}
+	js, err := SLAPolicyJSON(sec, true)
+	if err != nil || !strings.Contains(js, `"ready":false`) || strings.Contains(js, "DROP") {
+		t.Fatalf("unsafe identifier not neutralized: %v %s", err, js)
+	}
+	if js, _ := SLAPolicyJSON(nil, true); js != "" {
+		t.Fatalf("nil policy must be empty, got %q", js)
+	}
+}
+
+func TestBuildShapeQuery_SecuritySeverityExecutes(t *testing.T) {
+	path := buildFixtureDBWithOptions(t, `
+ALTER TABLE jai.issues ADD COLUMN project VARCHAR;
+ALTER TABLE jai.issues ADD COLUMN type VARCHAR;
+ALTER TABLE jai.issues ADD COLUMN resolved VARCHAR;
+ALTER TABLE jai.issues ADD COLUMN due_date VARCHAR;
+ALTER TABLE jai.issues ADD COLUMN sev VARCHAR;
+UPDATE jai.issues SET project='ROX', type='Vuln', created='2024-01-01 00:00:00';
+UPDATE jai.issues SET sev='Critical', resolved='2024-01-05 00:00:00' WHERE key='ROX-1';
+UPDATE jai.issues SET sev='Critical', resolved='2024-01-20 00:00:00' WHERE key='ROX-2';
+UPDATE jai.issues SET sev='Important' WHERE key='ROX-3';
+UPDATE jai.issues SET sev='' WHERE key='ROX-4';
+INSERT INTO jai.issues VALUES ('ROX-5','x','t','Open',TIMESTAMP '2024-01-01','ROX','Vuln','',NULL,'Weird');
+`)
+	run := func(sec *config.SLASecurityConfig) map[string]float64 {
+		t.Helper()
+		js, err := SLAPolicyJSON(sec, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		eng, err := NewEngine(EngineConfig{DBPath: path, SecurityTypes: []string{"Vuln"}, SLAPolicy: js})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer eng.Close()
+		sql, _ := BuildShapeQuery(QueryParams{Measure: "security_sla", AsOf: "2024-03-02"})
+		rows, err := eng.QueryCheck(sql)
+		if err != nil {
+			t.Fatalf("%v\n%s", err, sql)
+		}
+		got := map[string]float64{}
+		for _, r := range rows {
+			got[r["slice"].(string)] = r["n"].(float64)
+		}
+		return got
+	}
+	check := func(name string, got, want map[string]float64) {
+		t.Helper()
+		for k, v := range want {
+			if got[k] != v {
+				t.Fatalf("%s: %s=%v want %v (%v)", name, k, got[k], v, got)
+			}
+		}
+	}
+	cat := &config.SLASecurityConfig{SeverityField: "sev", ClockStart: "created",
+		DeadlinesDays: map[string]int{"Critical": 7, "Important": 30}, OnMissingSeverity: "exclude"}
+	check("categorical", run(cat), map[string]float64{
+		"sla:compliant": 1, "sla:breached": 2, "sla:open_overdue": 1, "sla:excluded_severity": 2,
+		"severity:Critical": 2, "severity:Important": 1, "severity:(missing)": 1, "severity:(unmapped)": 1,
+		"sla:open_within": 0, "__timing": 2,
+	})
+	treat := *cat
+	treat.OnMissingSeverity = "treat_as:Important"
+	check("treat_as", run(&treat), map[string]float64{
+		// treat_as also covers unmapped severity (parity with deadlineFor).
+		"sla:excluded_severity": 0, "sla:open_overdue": 3, "sla:breached": 4, "severity:(missing)": 1,
+	})
+	num := &config.SLASecurityConfig{SeverityField: "sev", ClockStart: "created",
+		SeverityBands: []config.SeverityBand{{Ge: 7, Label: "High"}, {Ge: 4, Label: "Medium"}}}
+	check("numeric", run(num), map[string]float64{"sla:unjudged": 5, "severity:(unmapped)": 4, "severity:(missing)": 1, "sla:compliant": 0})
+	// No policy bound: ticket-due-date mode still applies (no due dates here).
+	check("fallback", run(nil), map[string]float64{"sla:missing_due_date": 5, "sla:compliant": 0})
 }
 
 func TestBuildShapeQuery_RejectsBadInput(t *testing.T) {

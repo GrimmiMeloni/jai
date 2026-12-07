@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/sthadka/jai/v7/pkg/config"
 	"github.com/sthadka/jai/v7/pkg/metrics"
 	"github.com/sthadka/jai/v7/pkg/metrics/dashboard/live"
 	"github.com/sthadka/jai/v7/pkg/output"
@@ -67,7 +68,17 @@ func (app *CLI) runMetricsDashboardLive() error {
 		securityTypes = append([]string(nil), app.engine.Config.Metrics.TypeClasses["security"]...)
 	}
 
+	var slaSec *config.SLASecurityConfig
+	if m := app.engine.Config; m != nil && m.Metrics != nil && m.Metrics.SLA != nil {
+		slaSec = m.Metrics.SLA.Security
+	}
+	slaPolicy, err := live.SLAPolicyJSON(slaSec, pol.Enabled(metrics.MetricSLA))
+	if err != nil {
+		return app.metricErr("DashboardError", err)
+	}
+
 	engine, err := live.NewEngine(live.EngineConfig{
+		SLAPolicy:        slaPolicy,
 		DBPath:           app.engine.Config.DB.Path,
 		DoneResolutions:  pol.DoneResolutions(),
 		BlockerLinkTypes: pol.BlockerLinkTypes(),
