@@ -122,8 +122,9 @@ INSERT INTO jai.issues VALUES ('ROX-5','x','t','Open',TIMESTAMP '2024-01-01','RO
 	treat := *cat
 	treat.OnMissingSeverity = "treat_as:Important"
 	check("treat_as", run(&treat), map[string]float64{
-		// Missing severity (ROX-4) is judged as Important; present-but-unmapped (ROX-5 "Weird") stays excluded.
-		"sla:excluded_severity": 1, "sla:open_overdue": 2, "sla:breached": 3, "sla:compliant": 1,
+		// Go parity: treat_as applies to missing (ROX-4) and present-but-unmapped (ROX-5 "Weird") severity;
+		// the unmapped cohort stays visible via its severity bucket.
+		"sla:excluded_severity": 0, "sla:open_overdue": 3, "sla:breached": 4, "sla:compliant": 1,
 		"severity:(missing)": 1, "severity:(unmapped)": 1,
 	})
 	// A deadlines payload that cannot cast to MAP(VARCHAR,BIGINT) is a policy-invalid state, not severity exclusion.

@@ -613,7 +613,9 @@ function renderSlaSummary(el, rows) {
   const tm = by["__timing"];
   const d = v => v == null ? "-" : trimNum(Number(v)) + "d";
   if (tm) parts.push(`<div class="sla-timing"><b>Remediation</b> p50 ${d(tm.p50)} · p85 ${d(tm.p85)} · avg ${d(tm.avg)} · total ${d(tm.total)} · n ${tm.n}</div>`);
-  if (!SLA_BUCKETS.some(b => by[b[0]])) parts.push(`<div class="sla-note">Compliance not configured.</div>`);
+  const SLA_OTHER = ["sla:missing_due_date", "sla:invalid_timestamp", "sla:excluded_severity", "sla:unjudged",
+    "sla:policy_invalid", "severity:(missing)", "severity:(unmapped)"];
+  if (!SLA_BUCKETS.some(b => by[b[0]]) && !SLA_OTHER.some(k => by[k])) parts.push(`<div class="sla-note">Compliance not configured.</div>`);
   const notes = [];
   if (by["sla:missing_due_date"]) notes.push(by["sla:missing_due_date"].n + " excluded: missing due date");
   if (by["sla:invalid_timestamp"]) notes.push(by["sla:invalid_timestamp"].n + " excluded: invalid timestamp");
@@ -839,6 +841,7 @@ async function refreshCharts() {
       cp.chart.resize();
     } catch (e) {
       cp.chart.clear();
+      if (cp.slaEl) cp.slaEl.innerHTML = "";
       cp.statusEl.textContent = e.message; cp.statusEl.className = "pstatus err";
     }
   }));

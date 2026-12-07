@@ -572,7 +572,7 @@ func TestLiveAssetsExposeNewChartTypes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{`case "stacked-area"`, `case "sla"`, `__timing`} {
+	for _, want := range []string{`case "stacked-area"`, `case "sla"`, `__timing`, `SLA_OTHER`, `sla:policy_invalid`, `if (cp.slaEl) cp.slaEl.innerHTML = "";`} {
 		if !strings.Contains(string(body), want) {
 			t.Fatalf("asset missing %q", want)
 		}

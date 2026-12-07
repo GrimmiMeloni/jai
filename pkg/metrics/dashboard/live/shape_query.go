@@ -209,8 +209,8 @@ func securitySQL(proj string, win shapeWindow, asOf string) string {
 	w("  WHEN num THEN list_filter(bands, lambda x: TRY_CAST(sev AS DOUBLE) >= x.ge)[1].label\n")
 	w("  WHEN element_at(dl, sev)[1] IS NOT NULL THEN sev END AS lbl FROM base),\n")
 	w("dd AS (SELECT *, CASE WHEN lbl IS NOT NULL AND NOT num THEN element_at(dl, lbl)[1]\n")
-	// treat_as applies only to a genuinely missing severity, never to a present-but-unmapped one.
-	w("  WHEN treat <> '' AND NOT num AND sev IS NULL THEN element_at(dl, treat)[1] END AS days FROM sv),\n")
+	// treat_as applies to missing or present-but-unmapped severity (Go classify parity).
+	w("  WHEN treat <> '' AND NOT num AND lbl IS NULL THEN element_at(dl, treat)[1] END AS days FROM sv),\n")
 	w("bkx AS (SELECT pm, sev, lbl, CASE\n")
 	w("  WHEN bad_ts THEN 'sla:invalid_timestamp'\n")
 	w("  WHEN pm AND NOT (ready AND NOT num) THEN 'sla:unjudged'\n")
