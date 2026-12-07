@@ -58,7 +58,7 @@ func (securitySLAProvider) Metric() string { return MetricSecuritySLA }
 func (securitySLAProvider) Compute(s *Service, q Query) (*Result, error) {
 	sec := slaSecurityConfig(s)
 	if sec == nil {
-		return nil, ErrSLANotConfigured // fail closed: no policy, no guessed SLA.
+		return computeTicketDueDateSLA(s, q, s.asOf(q)) // fails closed without a security cohort.
 	}
 
 	asOf := s.asOf(q)
@@ -224,12 +224,95 @@ func (securitySLAProvider) Compute(s *Service, q Query) (*Result, error) {
 	return r, nil
 }
 
+// computeTicketDueDateSLA judges security-class tickets against their own Jira due date
+// (date-only comparison). Used when no metrics.sla.security policy is configured but a
+// security type class exists; with no security cohort it fails closed.
+func computeTicketDueDateSLA(s *Service, q Query, asOf time.Time) (*Result, error) {
+	issues, err := s.loadSecurityIssues(q.Projects, "", "created")
+	if err != nil {
+		return nil, err
+	}
+	var cohort []slaIssue
+	for _, it := range issues {
+		if s.pol.ClassForType(it.itype) == classSecurity {
+			cohort = append(cohort, it)
+		}
+	}
+	if len(cohort) == 0 {
+		return nil, ErrSLANotConfigured
+	}
+	r := s.newResult(q)
+	r.Counts = map[string]int{}
+	r.Cohort = "ticket due date (created → due_date; missing due dates excluded)"
+	r.Policies["sla_mode"] = "ticket_due_date"
+	r.Policies["sla_compliance"] = "evaluated"
+	r.Eligible = len(cohort)
+
+	day := func(t time.Time) time.Time {
+		t = t.UTC()
+		return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC)
+	}
+	asOfDay := day(asOf)
+	var (
+		remediationDays                              []float64
+		notResolved, noClockOrigin, missingDue       int
+		compliant, breached, openOverdue, openWithin int
+	)
+	for _, it := range cohort {
+		if it.resolved == nil {
+			notResolved++
+		} else if it.clockAt == nil {
+			noClockOrigin++
+		} else {
+			d := it.resolved.Sub(*it.clockAt).Hours() / 24
+			if d < 0 {
+				d = 0
+			}
+			remediationDays = append(remediationDays, d)
+		}
+		if it.dueAt == nil {
+			missingDue++
+			continue
+		}
+		due := day(*it.dueAt)
+		switch {
+		case it.resolved != nil:
+			if day(*it.resolved).After(due) {
+				breached++
+			} else {
+				compliant++
+			}
+		case asOfDay.After(due):
+			openOverdue++
+		default:
+			openWithin++
+		}
+	}
+	r.Distribution = distribution(remediationDays)
+	r.Counts["remediation_resolved"] = len(remediationDays)
+	r.Counts["sla:compliant"] = compliant
+	r.Counts["sla:breached"] = breached
+	r.Counts["sla:open_overdue"] = openOverdue
+	r.Counts["sla:open_within"] = openWithin
+	r.Counts["sla:missing_due_date"] = missingDue
+	r.exclude("missing due date", missingDue)
+	r.exclude("not_resolved", notResolved)
+	r.exclude("no_clock_origin", noClockOrigin)
+	if compliant+breached+openOverdue+openWithin == 0 {
+		r.warn("no issues were judged against ticket due dates (all security issues lack a due date)")
+	} else if missingDue > 0 {
+		r.warn(strconv.Itoa(missingDue) + " security issue(s) have no due date and are excluded from compliance")
+	}
+	return r, nil
+}
+
 // slaIssue is a security-cohort snapshot row with the resolved severity value and the
 // clock-origin timestamp already projected.
 type slaIssue struct {
 	key, project, itype string
 	category, sevRaw    string
 	resolved, clockAt   *time.Time
+	dueAt               *time.Time
 }
 
 // slaSecurityConfig returns the raw sla.security block, or nil when absent (fail closed).
@@ -342,7 +425,7 @@ func (s *Service) columnExists(table, col string) (bool, error) {
 // and clock-origin columns. sevCol may be empty (no severity source resolvable); clockCol
 // is always a validated datetime column.
 func (s *Service) loadSecurityIssues(projects []string, sevCol, clockCol string) ([]slaIssue, error) {
-	cols := []string{"key", "project", "type", "resolved", "status_category", clockCol + " AS clock_at"}
+	cols := []string{"key", "project", "type", "resolved", "status_category", clockCol + " AS clock_at", "due_date AS due_at"}
 	sevIdx := -1
 	if sevCol != "" {
 		sevIdx = len(cols)
@@ -370,9 +453,9 @@ func (s *Service) loadSecurityIssues(projects []string, sevCol, clockCol string)
 		var (
 			key, project              string
 			itype, resolved, category sql.NullString
-			clockAt, sevRaw           sql.NullString
+			clockAt, dueAt, sevRaw    sql.NullString
 		)
-		dest = append(dest, &key, &project, &itype, &resolved, &category, &clockAt)
+		dest = append(dest, &key, &project, &itype, &resolved, &category, &clockAt, &dueAt)
 		if sevIdx >= 0 {
 			dest = append(dest, &sevRaw)
 		}
@@ -382,7 +465,7 @@ func (s *Service) loadSecurityIssues(projects []string, sevCol, clockCol string)
 		out = append(out, slaIssue{
 			key: key, project: project, itype: itype.String,
 			category: category.String, sevRaw: sevRaw.String,
-			resolved: nullTime(resolved), clockAt: nullTime(clockAt),
+			resolved: nullTime(resolved), clockAt: nullTime(clockAt), dueAt: nullTime(dueAt),
 		})
 	}
 	return out, rows.Err()

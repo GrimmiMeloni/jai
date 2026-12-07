@@ -119,3 +119,31 @@ func TestStageDwell_AsOfAdvancesAndAllStages(t *testing.T) {
 func timeOf(d int) time.Time {
 	return time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC).AddDate(0, 0, d-1)
 }
+
+func TestStageDwell_PerStageDistributionIncludesAllStages(t *testing.T) {
+	pol := factPolicy()
+	store, svc := buildService(t, pol)
+	database := store.db
+	upIssue(t, database, "D", "PW", "Story", "In Progress", "In Progress", day(1), "", "", true)
+	cl(t, database, "D-s1", "D", "Backlog", "In Progress", day(3))
+	if _, err := NewBuilder(store, pol).BuildAll(timeOf(10), nil); err != nil {
+		t.Fatalf("BuildAll: %v", err)
+	}
+	r, err := svc.Compute(Query{Metric: MetricStageDwell, AsOf: timeOf(10)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]StageDistribution{}
+	for _, d := range r.DistributionByStage {
+		got[d.Stage] = d
+	}
+	if got[StageTodo].Count != 1 || got[StageActive].Count != 1 {
+		t.Fatalf("DistributionByStage = %#v", r.DistributionByStage)
+	}
+	if got[StageTodo].Unit != "days" || got[StageTodo].Total != 2 || got[StageActive].Max != 7 || got[StageActive].Total != 7 {
+		t.Fatalf("unexpected stage stats: %#v", got)
+	}
+	if r.DistributionByStage[0].Stage != StageTodo {
+		t.Fatalf("stages not in StageOrder: %#v", r.DistributionByStage)
+	}
+}

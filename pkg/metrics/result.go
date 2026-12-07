@@ -72,6 +72,20 @@ type Distribution struct {
 	Mean  float64
 }
 
+// StageDistribution is a per-stage duration summary (additive to Result.Distribution).
+type StageDistribution struct {
+	Stage string  `json:"stage"`
+	Unit  string  `json:"unit"` // always "days"
+	Count int     `json:"count"`
+	P50   float64 `json:"p50"`
+	P85   float64 `json:"p85"`
+	P95   float64 `json:"p95"`
+	Min   float64 `json:"min"`
+	Max   float64 `json:"max"`
+	Mean  float64 `json:"mean"`
+	Total float64 `json:"total"`
+}
+
 // PeriodPoint is one throughput bucket.
 type PeriodPoint struct {
 	Period string // "2006-01" (month) or ISO "2006-Www" (week)
@@ -92,10 +106,11 @@ type Result struct {
 	Policies        map[string]string // human-readable active policies (done_resolutions, wip_stages, ...)
 	GenuineDone     bool              // whether the genuine-done completion filter was applied
 
-	Distribution *Distribution
-	Series       []PeriodPoint
-	Counts       map[string]int
-	Ratio        *RatioResult
+	Distribution        *Distribution
+	DistributionByStage []StageDistribution `json:"stage_distribution,omitempty"`
+	Series              []PeriodPoint
+	Counts              map[string]int
+	Ratio               *RatioResult
 
 	Eligible int            // size of the counted cohort
 	Excluded map[string]int // reason -> count (published, never dropped)

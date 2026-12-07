@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sthadka/jai/v7/pkg/config"
 	db "github.com/sthadka/jai/v7/pkg/store"
@@ -52,9 +53,9 @@ func slaCategoricalConfig(onMissing string) *config.MetricsConfig {
 // severity source or calling a bare resolution duration an SLA.
 func TestSLA_FailClosedUnconfigured(t *testing.T) {
 	database, svc := slaService(t, &config.MetricsConfig{
-		TypeClasses: map[string][]string{"security": {"Vulnerability"}},
+		TypeClasses: map[string][]string{"bug": {"Bug"}},
 	})
-	upSec(t, database, "V-1", "Vulnerability", "Critical", day(1), day(5))
+	upSec(t, database, "V-1", "Bug", "Critical", day(1), day(5))
 
 	_, err := svc.Compute(Query{Metric: MetricSecuritySLA})
 	if !errors.Is(err, ErrSLANotConfigured) {
@@ -225,4 +226,70 @@ func hasWarn(r *Result, sub string) bool {
 		}
 	}
 	return false
+}
+
+func upSecDue(t *testing.T, database db.Store, key, itype, created, due, resolved string) {
+	t.Helper()
+	cat, res := "In Progress", ""
+	if resolved != "" {
+		cat, res = "Done", "Done"
+	}
+	iss := &db.Issue{
+		Key: key, Project: "SEC", Type: itype, Summary: key,
+		Status: cat, StatusCategory: cat, Created: created, Resolved: resolved,
+		Resolution: res, DueDate: due,
+	}
+	if err := database.UpsertIssue(iss, nil); err != nil {
+		t.Fatalf("UpsertIssue %s: %v", key, err)
+	}
+}
+
+func TestSecuritySLA_TicketDueDateMode(t *testing.T) {
+	database, svc := slaService(t, &config.MetricsConfig{
+		TypeClasses: map[string][]string{"security": {"Vulnerability"}},
+	})
+	c := "2026-01-01T00:00:00Z"
+	upSecDue(t, database, "V-compliant", "Vulnerability", c, "2026-01-10", "2026-01-09T10:00:00Z")
+	upSecDue(t, database, "V-sameday", "Vulnerability", c, "2026-01-10", "2026-01-10T23:00:00Z")
+	upSecDue(t, database, "V-breached", "Vulnerability", c, "2026-01-10", "2026-01-11T00:00:00Z")
+	upSecDue(t, database, "V-open-overdue", "Vulnerability", c, "2026-01-02", "")
+	upSecDue(t, database, "V-open-within", "Vulnerability", c, "2026-01-20", "")
+	upSecDue(t, database, "V-open-dueToday", "Vulnerability", c, "2026-01-12", "")
+	upSecDue(t, database, "V-missing-due", "Vulnerability", c, "", "2026-01-05T00:00:00Z")
+	upSecDue(t, database, "B-1", "Bug", c, "2026-01-02", "")
+
+	asOf := time.Date(2026, 1, 12, 15, 0, 0, 0, time.UTC)
+	r, err := svc.Compute(Query{Metric: MetricSecuritySLA, AsOf: asOf})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Policies["sla_mode"] != "ticket_due_date" || r.Policies["sla_compliance"] != "evaluated" {
+		t.Fatalf("policies=%v", r.Policies)
+	}
+	want := map[string]int{"sla:compliant": 2, "sla:breached": 1, "sla:open_overdue": 1, "sla:open_within": 2, "sla:missing_due_date": 1}
+	for k, v := range want {
+		if r.Counts[k] != v {
+			t.Fatalf("%s=%d want %d (counts=%#v)", k, r.Counts[k], v, r.Counts)
+		}
+	}
+	if r.Excluded["missing due date"] != 1 {
+		t.Fatalf("excluded=%v", r.Excluded)
+	}
+	if r.Eligible != 7 {
+		t.Fatalf("eligible=%d", r.Eligible)
+	}
+	if r.Distribution == nil || r.Distribution.Count != 4 {
+		t.Fatalf("distribution=%#v", r.Distribution)
+	}
+	if hasWarn(r, "not configured") || hasWarn(r, "unavailable") {
+		t.Fatalf("unexpected warnings %v", r.Warnings)
+	}
+}
+
+func TestSecuritySLA_NoSecurityClassFailsClosed(t *testing.T) {
+	database, svc := slaService(t, &config.MetricsConfig{TypeClasses: map[string][]string{"bug": {"Bug"}}})
+	upSecDue(t, database, "B-1", "Bug", "2026-01-01T00:00:00Z", "2026-01-02", "")
+	if _, err := svc.Compute(Query{Metric: MetricSecuritySLA}); !errors.Is(err, ErrSLANotConfigured) {
+		t.Fatalf("err=%v", err)
+	}
 }

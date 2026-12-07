@@ -134,6 +134,7 @@ func (stageDwellProvider) Compute(s *Service, q Query) (*Result, error) {
 	r.Counts = map[string]int{}
 
 	var wipDwellDays []float64
+	byStage := map[string][]float64{}
 	for _, iv := range intervals {
 		stage := iv.Stage
 		if stage == "" {
@@ -148,11 +149,33 @@ func (stageDwellProvider) Compute(s *Service, q Query) (*Result, error) {
 		if days < 0 {
 			days = 0
 		}
+		byStage[stage] = append(byStage[stage], days)
 		if s.pol.IsWIPStage(iv.Stage) {
 			wipDwellDays = append(wipDwellDays, days)
 			r.Eligible++
 		}
 	}
 	r.Distribution = distribution(wipDwellDays)
+	keys := make([]string, 0, len(byStage))
+	for k := range byStage {
+		keys = append(keys, k)
+	}
+	for _, st := range StageOrder(keys) {
+		r.DistributionByStage = append(r.DistributionByStage, stageDistribution(st, byStage[st]))
+	}
 	return r, nil
+}
+
+// stageDistribution summarizes one stage's dwell samples (days) using the shared
+// distribution helper.
+func stageDistribution(stage string, days []float64) StageDistribution {
+	d := distribution(days)
+	var total float64
+	for _, v := range days {
+		total += v
+	}
+	return StageDistribution{
+		Stage: stage, Unit: d.Unit, Count: d.Count, P50: d.P50, P85: d.P85, P95: d.P95,
+		Min: d.Min, Max: d.Max, Mean: d.Mean, Total: total,
+	}
 }
