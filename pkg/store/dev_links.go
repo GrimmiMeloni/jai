@@ -1,7 +1,9 @@
 package store
 
 import (
+	"context"
 	"database/sql"
+	"fmt"
 	"time"
 )
 
@@ -17,6 +19,20 @@ type DevLink struct {
 	Created  string
 }
 
+// DevLinksBatchItem groups an issue key with its replacement dev links.
+type DevLinksBatchItem struct {
+	IssueKey string
+	Links    []*DevLink
+}
+
+// DevLinksBatchStore is an optional capability interface implemented by *DB for
+// single-transaction multi-issue dev_links upserts without breaking v7 store.Store consumers.
+type DevLinksBatchStore interface {
+	UpsertDevLinksBatch(ctx context.Context, items []DevLinksBatchItem) error
+}
+
+var _ DevLinksBatchStore = (*DB)(nil)
+
 // UpsertDevLinks replaces all dev links for an issue and updates pr_count,
 // has_open_pr, and branch_name atomically in a single transaction.
 func (db *DB) UpsertDevLinks(issueKey string, links []*DevLink) error {
@@ -29,6 +45,27 @@ func (db *DB) UpsertDevLinks(issueKey string, links []*DevLink) error {
 		return err
 	}
 	return tx.Commit()
+}
+
+// UpsertDevLinksBatch replaces dev links for all given issues in a single transaction.
+func (db *DB) UpsertDevLinksBatch(ctx context.Context, items []DevLinksBatchItem) error {
+	if len(items) == 0 {
+		return nil
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin dev_links batch tx: %w", err)
+	}
+	defer tx.Rollback()
+	for _, item := range items {
+		if err := UpsertDevLinksTx(tx, item.IssueKey, item.Links); err != nil {
+			return fmt.Errorf("upsert dev_links for %s: %w", item.IssueKey, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit dev_links batch tx: %w", err)
+	}
+	return nil
 }
 
 // UpsertDevLinksTx replaces all dev links for an issue within an existing transaction.
