@@ -229,7 +229,7 @@ func securitySQL(proj string, win shapeWindow, asOf string) string {
 	w("bk AS (SELECT slice FROM bkx\n")
 	w("  UNION ALL SELECT 'sla:breached' FROM bkx WHERE pm AND slice = 'sla:open_overdue'\n")
 	w("  UNION ALL SELECT CASE WHEN sev IS NULL THEN 'severity:(missing)' WHEN lbl IS NULL THEN 'severity:(unmapped)' ELSE 'severity:' || lbl END FROM bkx WHERE pm),\n")
-	w("tm AS (SELECT CASE WHEN pm THEN greatest(epoch(rts) - epoch(ck), 0) / 86400.0 ELSE greatest(date_diff('day', c, r), 0) * 1.0 END AS days\n")
+	w("tm AS (SELECT greatest(epoch(rts) - epoch(ck), 0) / 86400.0 AS days\n")
 	w("  FROM dd WHERE r IS NOT NULL AND NOT bad_ts AND ((pm AND ck IS NOT NULL) OR (NOT pm AND c IS NOT NULL)))\n")
 	w("SELECT * FROM (\n")
 	w("SELECT slice, '' AS segment, count(*) AS n, NULL AS p50, NULL AS p85, NULL AS p95, NULL AS avg, NULL AS total FROM bk GROUP BY slice\n")

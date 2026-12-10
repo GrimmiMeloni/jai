@@ -590,7 +590,7 @@ ALTER TABLE jai.issues ADD COLUMN resolved VARCHAR;
 ALTER TABLE jai.issues ADD COLUMN due_date VARCHAR;
 UPDATE jai.issues SET project='ROX', type='Vuln', created='2024-01-01 00:00:00';
 UPDATE jai.issues SET type='Bug' WHERE key='ROX-4';
-UPDATE jai.issues SET resolved='2024-01-05 00:00:00', due_date='2024-01-10 00:00:00' WHERE key='ROX-1';
+UPDATE jai.issues SET resolved='2024-01-05 06:00:00', due_date='2024-01-10 00:00:00' WHERE key='ROX-1';
 UPDATE jai.issues SET due_date='2024-01-02 00:00:00' WHERE key='ROX-2';
 INSERT INTO jai.fact_field_interval VALUES
   (7,'ROX-1','ROX','status',0,'','Prog','active','', TIMESTAMP '2024-01-01', TIMESTAMP '2024-01-03', 0),
@@ -643,7 +643,13 @@ INSERT INTO jai.fact_field_interval VALUES
 		t.Fatalf("time on owner: %v", ow)
 	}
 	sec := rowsBy("security_sla")
-	for k, v := range map[string]float64{"sla:compliant": 1, "sla:open_overdue": 1, "sla:missing_due_date": 1} {
+	for k, v := range map[string]float64{"sla:compliant": 1, "sla:open_overdue": 1, "sla:missing_due_date": 1, "__timing": 4.25} {
+		if k == "__timing" {
+			if got := sec[k]["avg"].(float64); got != v {
+				t.Fatalf("security remediation avg = %v, want %v (%v)", got, v, sec)
+			}
+			continue
+		}
 		if sec[k]["n"].(float64) != v {
 			t.Fatalf("security %s: %v", k, sec)
 		}

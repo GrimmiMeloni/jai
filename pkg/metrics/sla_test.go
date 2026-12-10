@@ -1,6 +1,7 @@
 package metrics
 
 import (
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -18,6 +19,13 @@ func slaService(t *testing.T, mc *config.MetricsConfig) (*db.DB, *Service) {
 	return database, NewService(database, store, pol, cfg)
 }
 
+// rawFields builds the raw_json Jira issue fields needed by SLA fixture timestamps.
+func rawFields(fields map[string]any) string {
+	doc := map[string]any{"fields": fields}
+	raw, _ := json.Marshal(doc)
+	return string(raw)
+}
+
 // upSec inserts a security-cohort issue with a priority (categorical severity source).
 func upSec(t *testing.T, database db.Store, key, itype, priority, created, resolved string) {
 	t.Helper()
@@ -27,10 +35,15 @@ func upSec(t *testing.T, database db.Store, key, itype, priority, created, resol
 		cat = "Done"
 		res = "Done"
 	}
+	fields := map[string]any{"created": created, "priority": priority}
+	if resolved != "" {
+		fields["resolutiondate"] = resolved
+	}
 	iss := &db.Issue{
 		Key: key, Project: "SEC", Type: itype, Summary: key,
 		Status: cat, StatusCategory: cat, Priority: priority,
 		Created: created, Resolved: resolved, Resolution: res,
+		RawJSON: rawFields(fields),
 	}
 	if err := database.UpsertIssue(iss, nil); err != nil {
 		t.Fatalf("UpsertIssue %s: %v", key, err)
@@ -234,10 +247,17 @@ func upSecDue(t *testing.T, database db.Store, key, itype, created, due, resolve
 	if resolved != "" {
 		cat, res = "Done", "Done"
 	}
+	fields := map[string]any{"created": created}
+	if due != "" {
+		fields["duedate"] = due
+	}
+	if resolved != "" {
+		fields["resolutiondate"] = resolved
+	}
 	iss := &db.Issue{
 		Key: key, Project: "SEC", Type: itype, Summary: key,
 		Status: cat, StatusCategory: cat, Created: created, Resolved: resolved,
-		Resolution: res, DueDate: due,
+		Resolution: res, DueDate: due, RawJSON: rawFields(fields),
 	}
 	if err := database.UpsertIssue(iss, nil); err != nil {
 		t.Fatalf("UpsertIssue %s: %v", key, err)
@@ -311,6 +331,57 @@ func TestConsistency_SecuritySLAMatchesLive(t *testing.T) {
 	for k, v := range map[string]int{"sla:compliant": 1, "sla:open_overdue": 1, "sla:missing_due_date": 1} {
 		if r.Counts[k] != v {
 			t.Fatalf("%s=%d want %d (%v)", k, r.Counts[k], v, r.Counts)
+		}
+	}
+}
+
+func TestSecuritySLA_InvalidTimestampsExcludedTicketDueDate(t *testing.T) {
+	database, svc := slaService(t, &config.MetricsConfig{TypeClasses: map[string][]string{"security": {"Vulnerability"}}})
+	c := "2024-01-01T00:00:00Z"
+	upSecDue(t, database, "V-bad-resolved", "Vulnerability", c, "2024-01-10", "garbage")
+	upSecDue(t, database, "V-bad-due", "Vulnerability", c, "garbage", "2024-01-05T00:00:00Z")
+
+	r, err := svc.Compute(Query{Metric: MetricSecuritySLA, AsOf: tm("2024-01-06T00:00:00Z")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := r.Counts["sla:invalid_timestamp"]; got != 2 {
+		t.Fatalf("invalid timestamp count=%d want 2 (%v)", got, r.Counts)
+	}
+	for _, k := range []string{"sla:compliant", "sla:breached", "sla:open_overdue", "sla:open_within", "sla:missing_due_date"} {
+		if r.Counts[k] != 0 {
+			t.Fatalf("%s=%d want 0 (%v)", k, r.Counts[k], r.Counts)
+		}
+	}
+	if r.Distribution != nil && r.Distribution.Count != 0 {
+		t.Fatalf("remediation count=%d want 0", r.Distribution.Count)
+	}
+	if r.Excluded["invalid timestamp"] != 2 {
+		t.Fatalf("invalid timestamp excluded=%v", r.Excluded)
+	}
+}
+
+func TestSecuritySLA_InvalidTimestampsExcludedPolicyMode(t *testing.T) {
+	database, svc := slaService(t, slaCategoricalConfig("exclude"))
+	upSec(t, database, "V-bad-clock", "Vulnerability", "Critical", "garbage", "2024-01-05T00:00:00Z")
+	upSec(t, database, "V-bad-resolved", "Vulnerability", "Major", "2024-01-01T00:00:00Z", "garbage")
+
+	r, err := svc.Compute(Query{Metric: MetricSecuritySLA, AsOf: tm("2024-02-09T00:00:00Z")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := r.Counts["sla:invalid_timestamp"]; got != 2 {
+		t.Fatalf("invalid timestamp count=%d want 2 (%v)", got, r.Counts)
+	}
+	if r.Distribution != nil && r.Distribution.Count != 0 {
+		t.Fatalf("remediation count=%d want 0", r.Distribution.Count)
+	}
+	if r.Excluded["invalid timestamp"] != 2 {
+		t.Fatalf("invalid timestamp excluded=%v", r.Excluded)
+	}
+	for _, k := range []string{"sla:compliant", "sla:breached", "sla:open_overdue", "sla:open_within"} {
+		if r.Counts[k] != 0 {
+			t.Fatalf("%s=%d want 0 (%v)", k, r.Counts[k], r.Counts)
 		}
 	}
 }

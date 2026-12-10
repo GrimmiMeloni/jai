@@ -2,6 +2,7 @@ package metrics
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
@@ -127,6 +128,7 @@ func (securitySLAProvider) Compute(s *Service, q Query) (*Result, error) {
 		remediationDays       []float64
 		notResolved           int
 		noClockOrigin         int
+		invalidTimestamp      int
 		compliant, breached   int
 		openOverdue, openOK   int
 		excludedMissing       int
@@ -145,6 +147,12 @@ func (securitySLAProvider) Compute(s *Service, q Query) (*Result, error) {
 		} else {
 			missingSeverityCohort++
 			r.Counts["severity:(missing)"]++
+		}
+
+		badTS := it.resolvedInvalid || it.clockInvalid
+		if badTS {
+			invalidTimestamp++
+			continue
 		}
 
 		// Remediation timing: resolved issues only, clock origin required.
@@ -193,6 +201,10 @@ func (securitySLAProvider) Compute(s *Service, q Query) (*Result, error) {
 	}
 
 	r.Distribution = distribution(remediationDays)
+	if invalidTimestamp > 0 {
+		r.Counts["sla:invalid_timestamp"] = invalidTimestamp
+	}
+	r.exclude("invalid timestamp", invalidTimestamp)
 	r.Counts["remediation_resolved"] = len(remediationDays)
 	r.exclude("not_resolved", notResolved)
 	r.exclude("no_clock_origin", noClockOrigin)
@@ -256,9 +268,14 @@ func computeTicketDueDateSLA(s *Service, q Query, asOf time.Time) (*Result, erro
 	var (
 		remediationDays                              []float64
 		notResolved, noClockOrigin, missingDue       int
+		invalidTimestamp                             int
 		compliant, breached, openOverdue, openWithin int
 	)
 	for _, it := range cohort {
+		if it.resolvedInvalid || it.dueInvalid {
+			invalidTimestamp++
+			continue
+		}
 		if it.resolved == nil {
 			notResolved++
 		} else if it.clockAt == nil {
@@ -295,24 +312,78 @@ func computeTicketDueDateSLA(s *Service, q Query, asOf time.Time) (*Result, erro
 	r.Counts["sla:open_overdue"] = openOverdue
 	r.Counts["sla:open_within"] = openWithin
 	r.Counts["sla:missing_due_date"] = missingDue
+	if invalidTimestamp > 0 {
+		r.Counts["sla:invalid_timestamp"] = invalidTimestamp
+	}
 	r.exclude("missing due date", missingDue)
+	r.exclude("invalid timestamp", invalidTimestamp)
 	r.exclude("not_resolved", notResolved)
 	r.exclude("no_clock_origin", noClockOrigin)
 	if compliant+breached+openOverdue+openWithin == 0 {
-		r.warn("no issues were judged against ticket due dates (all security issues lack a due date)")
+		if invalidTimestamp > 0 {
+			r.warn(strconv.Itoa(invalidTimestamp) + " security issue(s) have invalid due-date/resolved timestamps and are excluded from compliance")
+		} else {
+			r.warn("no issues were judged against ticket due dates (all security issues lack a due date)")
+		}
 	} else if missingDue > 0 {
 		r.warn(strconv.Itoa(missingDue) + " security issue(s) have no due date and are excluded from compliance")
 	}
 	return r, nil
 }
 
+// rawJSONFields extracts the Jira issue `fields` object from raw_json, if present.
+func rawJSONFields(raw string) map[string]any {
+	var doc map[string]any
+	if strings.TrimSpace(raw) == "" || json.Unmarshal([]byte(raw), &doc) != nil {
+		return nil
+	}
+	fields, _ := doc["fields"].(map[string]any)
+	return fields
+}
+
+func rawTimestamp(fields map[string]any, keys ...string) (*time.Time, bool, bool) {
+	for _, key := range keys {
+		v, ok := fields[key]
+		if !ok || v == nil {
+			continue
+		}
+		s := strings.TrimSpace(fmt.Sprint(v))
+		if s == "" || s == "0001-01-01T00:00:00Z" || strings.HasPrefix(s, "0001-01-01") {
+			return nil, true, false // present but absent-like zero time
+		}
+		t := parseDBTime(s)
+		if t.IsZero() {
+			return nil, true, true
+		}
+		u := t.UTC()
+		return &u, true, false
+	}
+	return nil, false, false
+}
+
+// isInvalidTimestamp reports whether a present value could not be parsed as a DB timestamp.
+// A missing/empty value is not invalid; a non-empty value with no parse is, and is never
+// coerced into an open issue or a missing due date.
+func isInvalidTimestamp(s sql.NullString) bool {
+	if !s.Valid {
+		return false
+	}
+	v := strings.TrimSpace(s.String)
+	// go-sqlite3 formats absent DATETIME values as the zero time; that is absent, not invalid.
+	if v == "" || v == "0001-01-01T00:00:00Z" || strings.HasPrefix(v, "0001-01-01") {
+		return false
+	}
+	return nullTime(s) == nil
+}
+
 // slaIssue is a security-cohort snapshot row with the resolved severity value and the
 // clock-origin timestamp already projected.
 type slaIssue struct {
-	key, project, itype string
-	category, sevRaw    string
-	resolved, clockAt   *time.Time
-	dueAt               *time.Time
+	key, project, itype                       string
+	category, sevRaw                          string
+	resolved, clockAt                         *time.Time
+	dueAt                                     *time.Time
+	resolvedInvalid, clockInvalid, dueInvalid bool
 }
 
 // slaSecurityConfig returns the raw sla.security block, or nil when absent (fail closed).
@@ -425,13 +496,13 @@ func (s *Service) columnExists(table, col string) (bool, error) {
 // and clock-origin columns. sevCol may be empty (no severity source resolvable); clockCol
 // is always a validated datetime column.
 func (s *Service) loadSecurityIssues(projects []string, sevCol, clockCol string) ([]slaIssue, error) {
-	cols := []string{"key", "project", "type", "resolved", "status_category", clockCol + " AS clock_at", "due_date AS due_at"}
+	cols := []string{"key", "project", "type", "resolved", "status_category", clockCol + " AS clock_at", "due_date AS due_at", "ib.raw_json"}
 	sevIdx := -1
 	if sevCol != "" {
 		sevIdx = len(cols)
 		cols = append(cols, sevCol+" AS sev_raw")
 	}
-	q := "SELECT " + strings.Join(cols, ", ") + " FROM issues"
+	q := "SELECT " + strings.Join(cols, ", ") + " FROM issues LEFT JOIN issue_blobs ib ON ib.issue_key = issues.key"
 	var args []any
 	if len(projects) > 0 {
 		ph := make([]string, len(projects))
@@ -454,19 +525,38 @@ func (s *Service) loadSecurityIssues(projects []string, sevCol, clockCol string)
 			key, project              string
 			itype, resolved, category sql.NullString
 			clockAt, dueAt, sevRaw    sql.NullString
+			raw                       sql.NullString
 		)
-		dest = append(dest, &key, &project, &itype, &resolved, &category, &clockAt, &dueAt)
+		dest = append(dest, &key, &project, &itype, &resolved, &category, &clockAt, &dueAt, &raw)
 		if sevIdx >= 0 {
 			dest = append(dest, &sevRaw)
 		}
 		if err := rows.Scan(dest...); err != nil {
 			return nil, err
 		}
-		out = append(out, slaIssue{
+		it := slaIssue{
 			key: key, project: project, itype: itype.String,
 			category: category.String, sevRaw: sevRaw.String,
 			resolved: nullTime(resolved), clockAt: nullTime(clockAt), dueAt: nullTime(dueAt),
-		})
+			resolvedInvalid: isInvalidTimestamp(resolved),
+			clockInvalid:    isInvalidTimestamp(clockAt),
+			dueInvalid:      isInvalidTimestamp(dueAt),
+		}
+		if fields := rawJSONFields(raw.String); fields != nil {
+			res, resPresent, resInvalid := rawTimestamp(fields, "resolutiondate", "resolved", "resolution_date")
+			if resPresent {
+				it.resolved, it.resolvedInvalid = res, resInvalid
+			}
+			due, duePresent, dueInvalid := rawTimestamp(fields, "duedate", "due_date", "dueDate")
+			if duePresent {
+				it.dueAt, it.dueInvalid = due, dueInvalid
+			}
+			clk, clkPresent, clkInvalid := rawTimestamp(fields, clockCol)
+			if clkPresent {
+				it.clockAt, it.clockInvalid = clk, clkInvalid
+			}
+		}
+		out = append(out, it)
 	}
 	return out, rows.Err()
 }
